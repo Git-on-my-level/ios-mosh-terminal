@@ -124,6 +124,7 @@ jobs:
 
       - name: iPhone Duo simulator screenshots
         continue-on-error: true
+        timeout-minutes: 8
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/duo-shots"
