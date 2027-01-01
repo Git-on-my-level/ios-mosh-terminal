@@ -54,6 +54,8 @@ final class HostsListViewModel: ObservableObject {
 
 struct HostsListView: View {
     @StateObject private var viewModel: HostsListViewModel
+    @SceneStorage("hosts.selectedHostID") private var selectedHostID: String?
+    @State private var compactColumn: NavigationSplitViewColumn = .sidebar
     @State private var editorContext: HostEditorContext?
     @State private var pendingHostDeletion: [HostProfile] = []
     @State private var isShowingDeleteConfirmation = false
@@ -73,9 +75,50 @@ struct HostsListView: View {
         _viewModel = StateObject(wrappedValue: HostsListViewModel(hostRepository: hostRepository))
     }
 
+    private var selectedHost: HostProfile? {
+        guard let id = selection.wrappedValue else { return nil }
+        return viewModel.hosts.first { $0.id == id }
+    }
+
+    private var selection: Binding<UUID?> {
+        Binding(
+            get: { selectedHostID.flatMap(UUID.init(uuidString:)) },
+            set: { selectedHostID = $0?.uuidString }
+        )
+    }
+
     var body: some View {
+        NavigationSplitView(preferredCompactColumn: $compactColumn) {
+            hostList
+        } detail: {
+            if let host = selectedHost {
+                TerminalView(
+                    host: host,
+                    dependencies: TerminalSessionDependencies(connectionManager: connectionManager),
+                    onBack: {
+                        selectedHostID = nil
+                        compactColumn = .sidebar
+                    }
+                )
+                .id(host.id)
+            } else {
+                ContentUnavailableView("Select a Host", systemImage: "terminal")
+            }
+        }
+        .navigationSplitViewStyle(.balanced)
+        .task {
+            await viewModel.loadHosts()
+            if selectedHost != nil {
+                compactColumn = .detail
+            } else if viewModel.alertMessage == nil {
+                selectedHostID = nil
+            }
+        }
+    }
+
+    private var hostList: some View {
         let metrics = AppTheme.metrics
-        List {
+        List(selection: selection) {
             if viewModel.hosts.isEmpty {
                 EmptyStateActionView(
                     title: "No Hosts",
@@ -89,7 +132,7 @@ struct HostsListView: View {
             } else {
                 ForEach(viewModel.hosts) { host in
                     let state = connectionManager.state(for: host.id)
-                    NavigationLink(value: host) {
+                    NavigationLink(value: host.id) {
                         CardRow(isActive: state.isActive) {
                             HostRowView(
                                 host: host,
@@ -143,14 +186,6 @@ struct HostsListView: View {
                 .accessibilityLabel("Add Host")
             }
         }
-        .navigationDestination(for: HostProfile.self) { host in
-            TerminalView(
-                host: host,
-                dependencies: TerminalSessionDependencies(
-                    connectionManager: connectionManager
-                )
-            )
-        }
         .sheet(item: $editorContext) { context in
             NavigationStack {
                 HostEditorView(
@@ -179,9 +214,6 @@ struct HostsListView: View {
             Button("OK", role: .cancel) { }
         } message: {
             Text(viewModel.alertMessage ?? "")
-        }
-        .task {
-            await viewModel.loadHosts()
         }
         .appScreenBackground()
     }
@@ -226,6 +258,10 @@ struct HostsListView: View {
 
     private func deleteHosts(_ hosts: [HostProfile]) async {
         for host in hosts {
+            if selectedHost?.id == host.id {
+                selectedHostID = nil
+                compactColumn = .sidebar
+            }
             await connectionManager.disconnect(hostId: host.id, clearSession: true)
             await viewModel.deleteHost(id: host.id)
         }
@@ -323,12 +359,10 @@ private struct HostEditorContext: Identifiable {
 }
 
 #Preview {
-    NavigationStack {
-        let previewDeps = AppEnvironment.makePreviewDependencies()
-        HostsListView(
-            hostRepository: previewDeps.hostRepository,
-            keyStore: previewDeps.keyStore,
-            connectionManager: previewDeps.connectionManager
-        )
-    }
+    let previewDeps = AppEnvironment.makePreviewDependencies()
+    HostsListView(
+        hostRepository: previewDeps.hostRepository,
+        keyStore: previewDeps.keyStore,
+        connectionManager: previewDeps.connectionManager
+    )
 }

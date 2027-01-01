@@ -1,0 +1,30 @@
+name: TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [build-only, upload]
+        default: build-only
+      build_number:
+        type: string
+        description: Optional integer override for upload
+
+permissions:
+  contents: read
+
+jobs:
+  testflight:
+    uses: Git-on-my-level/zero-human-companies/.github/workflows/mobile-ios-testflight.yml@main
+    with:
+      project_path: MoshTerminal.xcodeproj
+      scheme: MoshTerminal
+      bundle_id: com.scalingforever.MoshTerminal
+      app_id: "6758943662"
+      mode: ${{ inputs.mode }}
+      build_number: ${{ inputs.build_number }}
+    secrets:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_PRIVATE_KEY_P8: ${{ secrets.ASC_PRIVATE_KEY_P8 }}
