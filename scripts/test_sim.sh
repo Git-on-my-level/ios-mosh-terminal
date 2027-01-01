@@ -8,7 +8,7 @@ PROJECT="MoshTerminal.xcodeproj"
 SCHEME="MoshTerminal"
 DESTINATION=${DESTINATION:-$(get_available_iphone_simulator)}
 
-xcodebuild \
+xcodebuild   -skipPackagePluginValidation \
   -project "$PROJECT" \
   -scheme "$SCHEME" \
   -configuration Debug \
