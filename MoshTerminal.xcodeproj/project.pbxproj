@@ -1018,8 +1018,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/migueldeicaza/SwiftTerm.git";
 			requirement = {
-				branch = main;
-				kind = branch;
+				kind = revision;
+				revision = 3c45fdcfcf4395c72d2a4ee23c0bce79017b5391;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
