@@ -272,7 +272,7 @@ final class TerminalSessionController: NSObject, ObservableObject, @preconcurren
         let size = TerminalSize(cols: newCols, rows: newRows)
         // SwiftTerm can deliver a queued font notification after a bounds change.
         let isDuplicate = size == currentSize
-        if isDuplicate && pendingRemoteResize == nil { return }
+        if isDuplicate && pendingRemoteResize == nil && (lastSizeSentToEngine == size || pendingSizeChange != nil) { return }
         currentSize = size
 
         altBufferScrollOffset = 0
