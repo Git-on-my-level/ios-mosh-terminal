@@ -13,7 +13,7 @@ struct TerminalView: View {
     @StateObject private var keyboardObserver = KeyboardObserver()
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dismiss) private var dismiss
+    private let onBack: () -> Void
     @Environment(\.openURL) private var openURL
     @State private var isVisible = false
     @State private var passphraseInput = ""
@@ -25,7 +25,13 @@ struct TerminalView: View {
     @State private var clipboardHasString = UIPasteboard.general.hasStrings
     @State private var isShowingDisconnectConfirmation = false
 
-    init(host: HostProfile, dependencies: TerminalSessionDependencies, autoConnect: Bool = true) {
+    init(
+        host: HostProfile,
+        dependencies: TerminalSessionDependencies,
+        autoConnect: Bool = true,
+        onBack: @escaping () -> Void = {}
+    ) {
+        self.onBack = onBack
         self.host = host
         self.autoConnect = autoConnect
         let controller = dependencies.connectionManager.controller(for: host)
@@ -212,7 +218,7 @@ struct TerminalView: View {
                             onBack: {
                                 viewModel.dismissFailure()
                                 viewModel.stop()
-                                dismiss()
+                                onBack()
                             }
                         )
                     }
@@ -518,7 +524,7 @@ private struct TerminalContainerView: UIViewRepresentable {
             terminalView.reloadInputViews()
         }
         if didChangeFont {
-            // SwiftTerm resizes itself by observing frame/bounds changes via Auto Layout.
+            container.setNeedsLayout()
             terminalView.setNeedsLayout()
             terminalView.layoutIfNeeded()
             terminalView.setNeedsDisplay()
@@ -602,8 +608,8 @@ final class TerminalViewportContainerUIKitView: UIView {
         // Drive terminal resizing by changing its actual frame via Auto Layout.
         // SwiftTerm observes frame/bounds changes and resizes the grid without doing a DECSTR soft reset.
         installedConstraints = [
-            terminalView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            terminalView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            terminalView.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
+            terminalView.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
             terminalView.topAnchor.constraint(equalTo: topAnchor),
             terminalView.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor)
         ]
@@ -659,7 +665,7 @@ private final class TerminalAccessoryHostingView: UIInputView {
         let accessoryRow = TerminalAccessoryRow(controller: controller)
         self.hostingController = UIHostingController(rootView: accessoryRow)
 
-        super.init(frame: CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: TerminalAccessoryLayout.accessoryHeight),
+        super.init(frame: CGRect(x: 0, y: 0, width: 0, height: TerminalAccessoryLayout.accessoryHeight),
                    inputViewStyle: .keyboard)
 
         hostingController.view.backgroundColor = .clear
@@ -668,8 +674,8 @@ private final class TerminalAccessoryHostingView: UIInputView {
         addSubview(hostingController.view)
         hostingController.view.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            hostingController.view.leadingAnchor.constraint(equalTo: leadingAnchor),
-            hostingController.view.trailingAnchor.constraint(equalTo: trailingAnchor),
+            hostingController.view.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
+            hostingController.view.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
             hostingController.view.topAnchor.constraint(equalTo: topAnchor),
             hostingController.view.heightAnchor.constraint(equalToConstant: TerminalAccessoryLayout.accessoryHeight)
         ])
@@ -707,6 +713,39 @@ private struct TerminalAccessoryRow: View {
     private let hapticFeedback = UIImpactFeedbackGenerator(style: .light)
 
     var body: some View {
+        GeometryReader { geometry in
+            let pane = controlPane(in: geometry)
+            keys
+                .frame(width: pane.width, height: pane.height)
+                .position(x: pane.midX, y: pane.midY)
+        }
+        .frame(height: TerminalAccessoryLayout.accessoryHeight)
+        .onAppear {
+            hapticFeedback.prepare()
+        }
+    }
+
+    private func controlPane(in geometry: GeometryProxy) -> CGRect {
+        let bounds = CGRect(origin: .zero, size: geometry.size)
+#if compiler(>=6.4)
+        if #available(iOS 27.1, *) {
+            for region in geometry.reservedRegions(kind: .division, options: .includeInactive) {
+                let fold = region.frame
+                guard fold.height >= fold.width, fold.midX > 0, fold.midX < bounds.width else { continue }
+                let clearance = max(12, fold.width / 2)
+                let left = max(0, fold.midX - clearance)
+                let right = min(bounds.width, fold.midX + clearance)
+                if left > bounds.width - right {
+                    return CGRect(x: 0, y: 0, width: left, height: bounds.height)
+                }
+                return CGRect(x: right, y: 0, width: bounds.width - right, height: bounds.height)
+            }
+        }
+#endif
+        return bounds
+    }
+
+    private var keys: some View {
         HStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
                 if showFunctionKeys {
@@ -746,10 +785,6 @@ private struct TerminalAccessoryRow: View {
                 .buttonStyle(.bordered)
             }
             .padding(.trailing, 8)
-        }
-        .frame(height: TerminalAccessoryLayout.accessoryHeight)
-        .onAppear {
-            hapticFeedback.prepare()
         }
     }
 

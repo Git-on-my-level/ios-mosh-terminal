@@ -29,13 +29,11 @@ private struct RootView: View {
     var body: some View {
         let colors = AppTheme.colors(for: colorScheme)
         TabView {
-            NavigationStack {
-                HostsListView(
-                    hostRepository: environment.dependencies.hostRepository,
-                    keyStore: environment.dependencies.keyStore,
-                    connectionManager: environment.dependencies.connectionManager
-                )
-            }
+            HostsListView(
+                hostRepository: environment.dependencies.hostRepository,
+                keyStore: environment.dependencies.keyStore,
+                connectionManager: environment.dependencies.connectionManager
+            )
             .toolbarBackground(colors.surface, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .tabItem {

@@ -1,4 +1,3 @@
-import CoreText
 import SwiftTerm
 import UIKit
 
@@ -22,22 +21,7 @@ final class StableTerminalView: TerminalUIKitView {
     }
 
     private func shouldIgnore(size: CGSize) -> Bool {
-        guard size.width > 0, size.height > 0 else { return true }
-        let metrics = cellMetrics
-        let cols = Int(size.width / metrics.cellWidth)
-        let rows = Int(size.height / metrics.cellHeight)
-        return cols < 2 || rows < 2
-    }
-
-    private var cellMetrics: (cellWidth: CGFloat, cellHeight: CGFloat) {
-        let attributes: [NSAttributedString.Key: Any] = [.font: font]
-        let cellWidth = "W".size(withAttributes: attributes).width
-
-        let ascent = CTFontGetAscent(font)
-        let descent = CTFontGetDescent(font)
-        let leading = CTFontGetLeading(font)
-        let cellHeight = ceil(ascent + descent + leading)
-
-        return (max(1, cellWidth), max(1, min(cellHeight, 8192)))
+        let metrics = TerminalGridSizer.metrics(for: font)
+        return size.width < 2 * metrics.cellWidth || size.height < 2 * metrics.cellHeight
     }
 }

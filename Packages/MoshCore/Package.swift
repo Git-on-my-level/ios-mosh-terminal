@@ -10,7 +10,7 @@ let package = Package(
         .library(name: "Prediction", targets: ["Prediction"])
     ],
     dependencies: [
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", branch: "main")
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", revision: "3c45fdcfcf4395c72d2a4ee23c0bce79017b5391")
     ],
     targets: [
         .target(

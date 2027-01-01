@@ -1,7 +1,52 @@
+import UIKit
 import XCTest
 @testable import MoshTerminal
 
 final class TerminalGridSizerTests: XCTestCase {
+    @MainActor
+    func testViewportAndFontChangesUseSwiftTermGrid() async {
+        let controller = TerminalSessionController()
+        let view = StableTerminalView(
+            frame: .zero,
+            font: UIFont.monospacedSystemFont(ofSize: 14, weight: .regular)
+        )
+        view.terminalDelegate = controller
+        controller.attach(view: view)
+        let container = TerminalViewportContainerUIKitView()
+        container.attach(terminalView: view)
+
+        func checkGrid() {
+            let cell = view.caretFrame.size
+            guard cell.width > 0, cell.height > 0 else {
+                XCTFail("Missing SwiftTerm cell dimensions")
+                return
+            }
+            let terminal = view.getTerminal()
+            XCTAssertEqual(terminal.cols, Int(view.bounds.width / cell.width))
+            XCTAssertEqual(terminal.rows, Int(view.bounds.height / cell.height))
+            XCTAssertEqual(controller.currentSize, TerminalSize(cols: terminal.cols, rows: terminal.rows))
+        }
+
+        for size in [CGSize(width: 390, height: 844), CGSize(width: 951, height: 669),
+                     CGSize(width: 951, height: 369), CGSize(width: 390, height: 844)] {
+            container.frame.size = size
+            container.layoutIfNeeded()
+            view.layoutIfNeeded()
+            XCTAssertEqual(view.bounds.size, size)
+            checkGrid()
+        }
+
+        view.font = UIFont.monospacedSystemFont(ofSize: 20, weight: .regular)
+        container.setNeedsLayout()
+        container.layoutIfNeeded()
+        view.layoutIfNeeded()
+        // SwiftTerm queues the font resize notification on the main queue.
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        checkGrid()
+    }
+
     func testGridSizeFloorsToWholeCellsAndMinimum2x2() {
         // Use a font with stable metrics; we don't assert exact numbers from CoreText,
         // only the flooring/minimum behavior.
@@ -16,6 +61,42 @@ final class TerminalGridSizerTests: XCTestCase {
         let grid = TerminalGridSizer.gridSize(availableSize: size, font: font)
         XCTAssertEqual(grid.cols, 2)
         XCTAssertEqual(grid.rows, 2)
+    }
+
+    func testDuoFoldedUnfoldedAndRotatedViewports() {
+        let font = UIFont.monospacedSystemFont(ofSize: 14, weight: .regular)
+        let metrics = TerminalGridSizer.metrics(for: font)
+        // Sample terminal bounds in points, with a hypothetical 64 pt side rail.
+        let folded = CGSize(width: 390 - 64, height: 844)
+        let unfolded = CGSize(width: 951, height: 669)
+        let detail = CGSize(width: (951 - 64) / 2, height: 669)
+        let rotated = CGSize(width: 669, height: 951)
+
+        for size in [folded, unfolded, detail, rotated] {
+            let grid = TerminalGridSizer.gridSize(availableSize: size, font: font)
+            XCTAssertEqual(grid.cols, Int(size.width / metrics.cellWidth))
+            XCTAssertEqual(grid.rows, Int(size.height / metrics.cellHeight))
+        }
+
+        let outerGrid = TerminalGridSizer.gridSize(availableSize: folded, font: font)
+        let detailGrid = TerminalGridSizer.gridSize(availableSize: detail, font: font)
+        XCTAssertGreaterThan(detailGrid.cols, outerGrid.cols)
+        XCTAssertLessThan(detailGrid.rows, outerGrid.rows)
+    }
+
+    func testDuoSideInsetAndKeyboardReduceIndependentAxes() {
+        let font = UIFont.monospacedSystemFont(ofSize: 14, weight: .regular)
+        let full = CGSize(width: 951, height: 669)
+        let inset = CGSize(width: full.width - 64, height: full.height)
+        let typing = CGSize(width: inset.width, height: inset.height - 300 - TerminalAccessoryLayout.accessoryHeight)
+        let fullGrid = TerminalGridSizer.gridSize(availableSize: full, font: font)
+        let insetGrid = TerminalGridSizer.gridSize(availableSize: inset, font: font)
+        let typingGrid = TerminalGridSizer.gridSize(availableSize: typing, font: font)
+
+        XCTAssertLessThan(insetGrid.cols, fullGrid.cols)
+        XCTAssertEqual(insetGrid.rows, fullGrid.rows)
+        XCTAssertEqual(typingGrid.cols, insetGrid.cols)
+        XCTAssertLessThan(typingGrid.rows, insetGrid.rows)
     }
 
     func testAccessoryHeightReducesRows() {
@@ -33,4 +114,3 @@ final class TerminalGridSizerTests: XCTestCase {
         XCTAssertTrue(reducedGrid.rows <= baseGrid.rows - 1)
     }
 }
-
