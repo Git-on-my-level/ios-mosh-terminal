@@ -22,6 +22,7 @@ jobs:
       scheme: MoshTerminal
       bundle_id: com.scalingforever.MoshTerminal
       app_id: "6758943662"
+      runner: xcode-27
       mode: ${{ inputs.mode }}
       build_number: ${{ inputs.build_number }}
     secrets:
