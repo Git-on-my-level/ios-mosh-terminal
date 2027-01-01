@@ -54,7 +54,7 @@ final class HostsListViewModel: ObservableObject {
 
 struct HostsListView: View {
     @StateObject private var viewModel: HostsListViewModel
-    @SceneStorage("hosts.selectedHostID") private var selectedHostID: String?
+    @State private var selectedHostID: UUID?
     @State private var compactColumn: NavigationSplitViewColumn = .sidebar
     @State private var editorContext: HostEditorContext?
     @State private var pendingHostDeletion: [HostProfile] = []
@@ -76,14 +76,17 @@ struct HostsListView: View {
     }
 
     private var selectedHost: HostProfile? {
-        guard let id = selection.wrappedValue else { return nil }
+        guard let id = selectedHostID else { return nil }
         return viewModel.hosts.first { $0.id == id }
     }
 
     private var selection: Binding<UUID?> {
         Binding(
-            get: { selectedHostID.flatMap(UUID.init(uuidString:)) },
-            set: { selectedHostID = $0?.uuidString }
+            get: { selectedHostID },
+            set: { id in
+                selectedHostID = id
+                compactColumn = id == nil ? .sidebar : .detail
+            }
         )
     }
 
@@ -95,10 +98,7 @@ struct HostsListView: View {
                 TerminalView(
                     host: host,
                     dependencies: TerminalSessionDependencies(connectionManager: connectionManager),
-                    onBack: {
-                        selectedHostID = nil
-                        compactColumn = .sidebar
-                    }
+                    onBack: { selection.wrappedValue = nil }
                 )
                 .id(host.id)
             } else {
@@ -108,11 +108,6 @@ struct HostsListView: View {
         .navigationSplitViewStyle(.balanced)
         .task {
             await viewModel.loadHosts()
-            if selectedHost != nil {
-                compactColumn = .detail
-            } else if viewModel.alertMessage == nil {
-                selectedHostID = nil
-            }
         }
     }
 
@@ -260,8 +255,7 @@ struct HostsListView: View {
     private func deleteHosts(_ hosts: [HostProfile]) async {
         for host in hosts {
             if selectedHost?.id == host.id {
-                selectedHostID = nil
-                compactColumn = .sidebar
+                selection.wrappedValue = nil
             }
             await connectionManager.disconnect(hostId: host.id, clearSession: true)
             await viewModel.deleteHost(id: host.id)

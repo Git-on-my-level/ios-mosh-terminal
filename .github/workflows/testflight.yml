@@ -1,6 +1,6 @@
 name: TestFlight
 
-# Manual only. Builds, signs and uploads Mosh Terminal to App Store Connect.
+# PRs build for the simulator. Manual dispatch signs and uploads to App Store Connect.
 # It never submits for App Review, releases, or changes prices or metadata.
 on:
   pull_request:
@@ -15,17 +15,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: testflight
+  group: ${{ github.event_name == 'pull_request' && format('testflight-pr-{0}', github.event.pull_request.number) || 'testflight' }}
   cancel-in-progress: false
 
 jobs:
   upload:
-    name: Archive and upload to App Store Connect
+    name: ${{ github.event_name == 'pull_request' && 'Simulator build' || 'Archive and upload to App Store Connect' }}
     runs-on: xcode-27
     timeout-minutes: 50
     env:
-      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
       APP_ID: "6758943662"
       TEAM_ID: JVMXE5G542
     steps:
@@ -48,6 +46,8 @@ jobs:
       - name: Install App Store Connect API key
         if: github.event_name == 'workflow_dispatch'
         env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY_P8: ${{ secrets.ASC_PRIVATE_KEY_P8 }}
         run: |
           set -euo pipefail
@@ -60,6 +60,8 @@ jobs:
       - name: Choose build number
         if: github.event_name == 'workflow_dispatch'
         env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           REQUESTED_BUILD: ${{ inputs.build_number }}
         run: |
           set -euo pipefail
@@ -85,6 +87,9 @@ jobs:
 
       - name: Archive
         if: github.event_name == 'workflow_dispatch'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: |
           set -euo pipefail
           set +e
@@ -122,54 +127,6 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO
 
-      - name: iPhone Duo simulator screenshots
-        continue-on-error: true
-        timeout-minutes: 8
-        run: |
-          set -euo pipefail
-          mkdir -p "${RUNNER_TEMP}/duo-shots"
-          xcrun simctl list devices available > "${RUNNER_TEMP}/duo-shots/devices.txt" || true
-          xcrun simctl list runtimes > "${RUNNER_TEMP}/duo-shots/runtimes.txt" || true
-          duo=$(xcrun simctl list devices available | awk '/iPhone Duo/ { if (match($0, /[0-9A-F-]{36}/)) { print substr($0, RSTART, RLENGTH); exit } }')
-          if [ -z "${duo}" ]; then
-            echo "No iPhone Duo simulator on this runner"
-            cat "${RUNNER_TEMP}/duo-shots/devices.txt"
-            exit 0
-          fi
-          echo "Duo device ${duo}"
-          xcrun simctl boot "${duo}" || true
-          xcrun simctl bootstatus "${duo}" -b || true
-          set +e
-          xcodebuild build -skipPackagePluginValidation \
-            -project MoshTerminal.xcodeproj \
-            -scheme MoshTerminal \
-            -configuration Debug \
-            -destination "platform=iOS Simulator,id=${duo}" \
-            -derivedDataPath "${RUNNER_TEMP}/duo-dd" \
-            CODE_SIGNING_ALLOWED=NO \
-            2>&1 | tee "${RUNNER_TEMP}/duo-shots/build.log"
-          status=${PIPESTATUS[0]}
-          set -e
-          if [ "${status}" -ne 0 ]; then
-            echo "Duo simulator build failed"
-            grep -E 'error:' "${RUNNER_TEMP}/duo-shots/build.log" | tail -30 || true
-            exit 0
-          fi
-          app=$(find "${RUNNER_TEMP}/duo-dd/Build/Products" -name 'MoshTerminal.app' -type d | head -1)
-          xcrun simctl install "${duo}" "${app}"
-          xcrun simctl launch "${duo}" com.scalingforever.MoshTerminal || true
-          sleep 8
-          xcrun simctl io "${duo}" screenshot "${RUNNER_TEMP}/duo-shots/duo-launch.png" || true
-          ls -la "${RUNNER_TEMP}/duo-shots"
-
-      - name: Upload Duo screenshots
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: duo-screenshots
-          path: ${{ runner.temp }}/duo-shots
-          if-no-files-found: ignore
-
       - name: Show archived signing
         if: github.event_name == 'workflow_dispatch'
         run: |
@@ -183,6 +140,9 @@ jobs:
 
       - name: Export and upload
         if: github.event_name == 'workflow_dispatch'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: |
           set -euo pipefail
           plist="${RUNNER_TEMP}/ExportOptions.plist"
@@ -222,11 +182,81 @@ jobs:
           echo "Uploaded build ${BUILD_NUMBER}"
 
       - name: Remove API key
-        if: always()
+        if: always() && github.event_name == 'workflow_dispatch'
         run: rm -rf "${RUNNER_TEMP}/asc"
 
+      - name: iPhone Duo simulator screenshots
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          # Stop the entire screenshot pipeline before the runner's step timeout.
+          perl -MPOSIX -e '
+            my $pid = fork // die "fork: $!";
+            if (!$pid) {
+              POSIX::setsid() or die "setsid: $!";
+              exec "/bin/bash" or die "bash: $!";
+            }
+            $SIG{ALRM} = sub {
+              kill "KILL", -$pid;
+              waitpid($pid, 0);
+              warn "Duo screenshots timed out after 210 seconds\n";
+              exit 0;
+            };
+            alarm 210;
+            waitpid($pid, 0);
+            alarm 0;
+            exit($? == 0 ? 0 : 1);
+          ' <<'DUO'
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/duo-shots"
+          xcrun simctl list devices available > "${RUNNER_TEMP}/duo-shots/devices.txt" || true
+          xcrun simctl list runtimes > "${RUNNER_TEMP}/duo-shots/runtimes.txt" || true
+          duo=$(xcrun simctl list devices available | awk '/iPhone Duo/ { if (match($0, /[0-9A-F-]{36}/)) { print substr($0, RSTART, RLENGTH); exit } }')
+          if [ -z "${duo}" ]; then
+            echo "No iPhone Duo simulator on this runner"
+            cat "${RUNNER_TEMP}/duo-shots/devices.txt"
+            exit 0
+          fi
+          echo "Duo device ${duo}"
+          xcrun simctl boot "${duo}" || true
+          xcrun simctl bootstatus "${duo}" -b || true
+          set +e
+          xcodebuild build -skipPackagePluginValidation \
+            -project MoshTerminal.xcodeproj \
+            -scheme MoshTerminal \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=${duo}" \
+            -derivedDataPath "${RUNNER_TEMP}/duo-dd" \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee "${RUNNER_TEMP}/duo-shots/build.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "${status}" -ne 0 ]; then
+            echo "Duo simulator build failed"
+            grep -E 'error:' "${RUNNER_TEMP}/duo-shots/build.log" | tail -30 || true
+            exit 0
+          fi
+          app=$(find "${RUNNER_TEMP}/duo-dd/Build/Products" -name 'MoshTerminal.app' -type d | head -1)
+          xcrun simctl install "${duo}" "${app}"
+          xcrun simctl launch "${duo}" com.scalingforever.MoshTerminal || true
+          sleep 8
+          xcrun simctl io "${duo}" screenshot "${RUNNER_TEMP}/duo-shots/duo-launch.png" || true
+          ls -la "${RUNNER_TEMP}/duo-shots"
+
+          DUO
+
+      - name: Upload Duo screenshots
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: duo-screenshots
+          path: ${{ runner.temp }}/duo-shots
+          if-no-files-found: ignore
+
       - name: Upload logs
-        if: always()
+        if: always() && github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: testflight-logs

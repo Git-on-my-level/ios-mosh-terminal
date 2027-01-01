@@ -270,6 +270,9 @@ final class TerminalSessionController: NSObject, ObservableObject, @preconcurren
     // MARK: - TerminalViewDelegate
     func sizeChanged(source: TerminalUIKitView, newCols: Int, newRows: Int) {
         let size = TerminalSize(cols: newCols, rows: newRows)
+        // SwiftTerm can deliver a queued font notification after a bounds change.
+        let isDuplicate = size == currentSize
+        if isDuplicate && pendingRemoteResize == nil { return }
         currentSize = size
 
         altBufferScrollOffset = 0

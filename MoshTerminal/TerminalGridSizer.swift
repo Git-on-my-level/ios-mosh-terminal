@@ -8,7 +8,7 @@ struct TerminalCellMetrics: Equatable {
 
 enum TerminalGridSizer {
     static func metrics(for font: UIFont) -> TerminalCellMetrics {
-        // Match SwiftTerm's grid metrics:
+        // Approximate cell metrics for tiny-view and scroll thresholds.
         // - width from the monospaced "W" advance
         // - height from CTFont ascent/descent/leading
         let attributes: [NSAttributedString.Key: Any] = [.font: font]

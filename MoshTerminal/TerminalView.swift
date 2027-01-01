@@ -591,11 +591,6 @@ final class TerminalViewportContainerUIKitView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        (terminalView as? StableTerminalView)?.updateGridForLayout()
-    }
-
     func attach(terminalView: TerminalUIKitView) {
         if self.terminalView === terminalView {
             return
