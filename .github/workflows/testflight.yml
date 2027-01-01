@@ -1,6 +1,7 @@
 name: TestFlight
 
 on:
+  pull_request:
   workflow_dispatch:
     inputs:
       mode:
@@ -23,7 +24,7 @@ jobs:
       bundle_id: com.scalingforever.MoshTerminal
       app_id: "6758943662"
       runner: xcode-27
-      mode: ${{ inputs.mode }}
+      mode: ${{ inputs.mode || 'build-only' }}
       build_number: ${{ inputs.build_number }}
     secrets:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
