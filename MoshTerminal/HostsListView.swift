@@ -116,6 +116,7 @@ struct HostsListView: View {
         }
     }
 
+    @ViewBuilder
     private var hostList: some View {
         let metrics = AppTheme.metrics
         List(selection: selection) {
