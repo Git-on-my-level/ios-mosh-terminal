@@ -1,32 +1,236 @@
 name: TestFlight
 
+# Manual only. Builds, signs and uploads Mosh Terminal to App Store Connect.
+# It never submits for App Review, releases, or changes prices or metadata.
 on:
   pull_request:
   workflow_dispatch:
     inputs:
-      mode:
-        type: choice
-        options: [build-only, upload]
-        default: build-only
       build_number:
-        type: string
-        description: Optional integer override for upload
+        description: "Build number (CFBundleVersion). Empty = one above the highest build already in App Store Connect, and at least the project value."
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+
 jobs:
-  testflight:
-    uses: Git-on-my-level/zero-human-companies/.github/workflows/mobile-ios-testflight.yml@main
-    with:
-      project_path: MoshTerminal.xcodeproj
-      scheme: MoshTerminal
-      bundle_id: com.scalingforever.MoshTerminal
-      app_id: "6758943662"
-      runner: xcode-27
-      mode: ${{ inputs.mode || 'build-only' }}
-      build_number: ${{ inputs.build_number }}
-    secrets:
+  upload:
+    name: Archive and upload to App Store Connect
+    runs-on: xcode-27
+    timeout-minutes: 50
+    env:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-      ASC_PRIVATE_KEY_P8: ${{ secrets.ASC_PRIVATE_KEY_P8 }}
+      APP_ID: "6758943662"
+      TEAM_ID: JVMXE5G542
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          set -euo pipefail
+          ls /Applications | grep -E '^Xcode' || true
+          # Pin a stable Xcode 27. Xcode_27.3.app is a symlink to the 27.3 release candidate.
+          if [ -d /Applications/Xcode_27.2.app ]; then
+            sudo xcode-select -s /Applications/Xcode_27.2.app
+          elif [ -d /Applications/Xcode_27.1.app ]; then
+            sudo xcode-select -s /Applications/Xcode_27.1.app
+          fi
+          xcodebuild -version
+          xcode-select -p
+          swift --version || true
+
+      - name: Install App Store Connect API key
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          ASC_PRIVATE_KEY_P8: ${{ secrets.ASC_PRIVATE_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          test -n "${ASC_KEY_ID}" && test -n "${ASC_ISSUER_ID}" && test -n "${ASC_PRIVATE_KEY_P8}"
+          mkdir -p "${RUNNER_TEMP}/asc"
+          umask 077
+          printf '%s\n' "${ASC_PRIVATE_KEY_P8}" > "${RUNNER_TEMP}/asc/AuthKey_${ASC_KEY_ID}.p8"
+          echo "ASC_KEY_PATH=${RUNNER_TEMP}/asc/AuthKey_${ASC_KEY_ID}.p8" >> "${GITHUB_ENV}"
+
+      - name: Choose build number
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          REQUESTED_BUILD: ${{ inputs.build_number }}
+        run: |
+          set -euo pipefail
+          project_build=$(grep -m1 'CURRENT_PROJECT_VERSION' MoshTerminal.xcodeproj/project.pbxproj | sed -E 's/.*= *([0-9]+).*/\1/')
+          node scripts/asc-next-build.mjs > "${RUNNER_TEMP}/next-build.txt"
+          highest=$(sed -n 's/^highest=//p' "${RUNNER_TEMP}/next-build.txt")
+          suggested=$(sed -n 's/^next=//p' "${RUNNER_TEMP}/next-build.txt")
+          if [ -n "${REQUESTED_BUILD}" ]; then
+            build="${REQUESTED_BUILD}"
+          else
+            build="${suggested}"
+            if [ "${project_build}" -gt "${build}" ]; then build="${project_build}"; fi
+          fi
+          case "${build}" in
+            ''|*[!0-9]*) echo "Build number must be an integer, got '${build}'"; exit 1 ;;
+          esac
+          if [ "${build}" -le "${highest}" ]; then
+            echo "Build number ${build} is not above the highest uploaded build ${highest}."
+            exit 1
+          fi
+          echo "Project build ${project_build}; highest uploaded ${highest}; using ${build}"
+          echo "BUILD_NUMBER=${build}" >> "${GITHUB_ENV}"
+
+      - name: Archive
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          set +e
+          xcodebuild archive -skipPackagePluginValidation \
+            -project MoshTerminal.xcodeproj \
+            -scheme MoshTerminal \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "${RUNNER_TEMP}/MoshTerminal.xcarchive" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "${ASC_KEY_PATH}" \
+            -authenticationKeyID "${ASC_KEY_ID}" \
+            -authenticationKeyIssuerID "${ASC_ISSUER_ID}" \
+            DEVELOPMENT_TEAM="${TEAM_ID}" \
+            CODE_SIGN_STYLE=Automatic \
+            CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
+            2>&1 | tee "${RUNNER_TEMP}/archive.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "${status}" -ne 0 ]; then
+            echo "Archive failed with exit ${status}"
+            grep -E 'error:' "${RUNNER_TEMP}/archive.log" | tail -40 || true
+            exit "${status}"
+          fi
+          test -d "${RUNNER_TEMP}/MoshTerminal.xcarchive/Products/Applications/MoshTerminal.app"
+
+      - name: Build for simulator
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          xcodebuild build -skipPackagePluginValidation \
+            -project MoshTerminal.xcodeproj \
+            -scheme MoshTerminal \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: iPhone Duo simulator screenshots
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/duo-shots"
+          xcrun simctl list devices available > "${RUNNER_TEMP}/duo-shots/devices.txt" || true
+          xcrun simctl list runtimes > "${RUNNER_TEMP}/duo-shots/runtimes.txt" || true
+          duo=$(xcrun simctl list devices available | awk '/iPhone Duo/ { if (match($0, /[0-9A-F-]{36}/)) { print substr($0, RSTART, RLENGTH); exit } }')
+          if [ -z "${duo}" ]; then
+            echo "No iPhone Duo simulator on this runner"
+            cat "${RUNNER_TEMP}/duo-shots/devices.txt"
+            exit 0
+          fi
+          echo "Duo device ${duo}"
+          xcrun simctl boot "${duo}" || true
+          xcrun simctl bootstatus "${duo}" -b || true
+          set +e
+          xcodebuild build -skipPackagePluginValidation \
+            -project MoshTerminal.xcodeproj \
+            -scheme MoshTerminal \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=${duo}" \
+            -derivedDataPath "${RUNNER_TEMP}/duo-dd" \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee "${RUNNER_TEMP}/duo-shots/build.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "${status}" -ne 0 ]; then
+            echo "Duo simulator build failed"
+            grep -E 'error:' "${RUNNER_TEMP}/duo-shots/build.log" | tail -30 || true
+            exit 0
+          fi
+          app=$(find "${RUNNER_TEMP}/duo-dd/Build/Products" -name 'MoshTerminal.app' -type d | head -1)
+          xcrun simctl install "${duo}" "${app}"
+          xcrun simctl launch "${duo}" com.scalingforever.MoshTerminal || true
+          sleep 8
+          xcrun simctl io "${duo}" screenshot "${RUNNER_TEMP}/duo-shots/duo-launch.png" || true
+          ls -la "${RUNNER_TEMP}/duo-shots"
+
+      - name: Upload Duo screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: duo-screenshots
+          path: ${{ runner.temp }}/duo-shots
+          if-no-files-found: ignore
+
+      - name: Show archived signing
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          app="${RUNNER_TEMP}/MoshTerminal.xcarchive/Products/Applications/MoshTerminal.app"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' -c 'Print :CFBundleVersion' "${app}/Info.plist"
+          codesign -d --entitlements :- "${app}" 2>/dev/null || true
+          if [ -d "${app}/PlugIns/ShareExtension.appex" ]; then
+            codesign -d --entitlements :- "${app}/PlugIns/ShareExtension.appex" 2>/dev/null || true
+          fi
+
+      - name: Export and upload
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          plist="${RUNNER_TEMP}/ExportOptions.plist"
+          /usr/libexec/PlistBuddy -c 'Clear dict' "${plist}" >/dev/null 2>&1 || true
+          rm -f "${plist}"
+          /usr/libexec/PlistBuddy -c 'Add :method string app-store-connect' "${plist}"
+          /usr/libexec/PlistBuddy -c 'Add :destination string upload' "${plist}"
+          /usr/libexec/PlistBuddy -c 'Add :signingStyle string automatic' "${plist}"
+          /usr/libexec/PlistBuddy -c 'Add :teamID string JVMXE5G542' "${plist}"
+          /usr/libexec/PlistBuddy -c 'Add :uploadSymbols bool true' "${plist}"
+          /usr/libexec/PlistBuddy -c 'Add :manageAppVersionAndBuildNumber bool false' "${plist}"
+          export_once() {
+            set +e
+            xcodebuild -exportArchive \
+              -archivePath "${RUNNER_TEMP}/MoshTerminal.xcarchive" \
+              -exportOptionsPlist "${plist}" \
+              -exportPath "${RUNNER_TEMP}/export" \
+              -allowProvisioningUpdates \
+              -authenticationKeyPath "${ASC_KEY_PATH}" \
+              -authenticationKeyID "${ASC_KEY_ID}" \
+              -authenticationKeyIssuerID "${ASC_ISSUER_ID}" \
+              2>&1 | tee "${RUNNER_TEMP}/export.log"
+            status=${PIPESTATUS[0]}
+            set -e
+            return "${status}"
+          }
+          if ! export_once; then
+            if grep -qiE 'app-store-connect' "${RUNNER_TEMP}/export.log" && grep -qiE 'method|invalid|not a valid' "${RUNNER_TEMP}/export.log"; then
+              echo "Retrying export with method app-store"
+              /usr/libexec/PlistBuddy -c 'Set :method app-store' "${plist}"
+              rm -rf "${RUNNER_TEMP}/export"
+              export_once
+            else
+              exit 1
+            fi
+          fi
+          echo "Uploaded build ${BUILD_NUMBER}"
+
+      - name: Remove API key
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/asc"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: testflight-logs
+          path: |
+            ${{ runner.temp }}/archive.log
+            ${{ runner.temp }}/export.log
+          retention-days: 7
+          if-no-files-found: ignore
