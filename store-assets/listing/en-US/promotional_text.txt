@@ -1,0 +1,1 @@
+Now fits iPhone Duo. On a wide screen your hosts sit beside the terminal. Leave the app, come back, and pick up the same tmux session.

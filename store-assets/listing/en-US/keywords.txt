@@ -1,0 +1,1 @@
+ssh,tmux,linux,server,console,vim,unix,devops,sysadmin,cli,bash,zsh,udp,vps,htop,ed25519,admin,key
