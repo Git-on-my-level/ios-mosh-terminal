@@ -17,7 +17,7 @@ jobs:
         run: |
           sudo xcode-select -s /Applications/Xcode_27.2.app
           xcodebuild -version
-          git rev-parse HEAD 'HEAD^'
+          git rev-parse HEAD
       - name: Add a new host and check the trust prompt
         run: ./ci-trust.sh
       - uses: actions/upload-artifact@v4
