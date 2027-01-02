@@ -1,0 +1,6 @@
+Mosh Terminal now fits iPhone Duo.
+
+- The terminal resizes as you fold, unfold or rotate your phone.
+- On iPhone Duo with iOS 27.1 or later, the key bar stays on one side of the fold, so no key lands on the crease.
+- On a wide screen, including iPad, your host list sits beside the terminal. Tap another host to switch to it.
+- In landscape, text and keys stay clear of the camera cutout.
