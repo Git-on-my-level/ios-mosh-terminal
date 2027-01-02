@@ -1,0 +1,36 @@
+Leave the app in the middle of an edit. Come back and your shell reconnects, with vim still open where you left it.
+
+Mosh Terminal connects your iPhone or iPad to your servers with Mosh, a remote shell protocol built for mobile networks. Move from Wi-Fi to cellular and the session follows. When you return to the app, it reconnects for you.
+
+YOUR WORK KEEPS RUNNING
+- Each host can use its own tmux session, which stays on the server while you're away. This is on for new hosts.
+- If tmux is missing, the app shows you the install command and runs it only if you approve.
+- Prefer a plain shell? Turn tmux off for that host.
+
+TYPING THAT KEEPS UP
+- Predictions show what you type before the server answers, so a slow link feels less slow. You can turn them off.
+- The key bar above the keyboard has Esc, Ctrl, Alt, Tab, arrows and F1 to F10.
+- One tap sends Ctrl-C, Ctrl-D, Ctrl-Z, Ctrl-L, Ctrl-A or Ctrl-E.
+- Paste from the key bar. Swipe to scroll in tmux.
+
+ALL YOUR HOSTS IN ONE LIST
+- See which hosts are connected and when you last used each one.
+- Keep several hosts connected and switch between them.
+- On a wide screen, the list sits beside the terminal.
+
+KEYS STAY ON YOUR DEVICE
+- Import an RSA or Ed25519 private key, or generate an Ed25519 key in the app.
+- Private keys are stored in the iOS Keychain on this device only.
+- You approve each server's fingerprint the first time. If it changes later, the connection is blocked.
+- No account. No analytics. No tracking.
+
+MAKE IT YOURS
+- Pinch to change the text size.
+- Pick a terminal theme: Default, Dracula, Solarized Dark or Solarized Light.
+- Keep the screen awake while you work.
+
+WHAT YOU NEED
+- iOS or iPadOS 17 or later.
+- A server you can reach over SSH with a private key.
+- mosh-server installed on that server, with a UTF-8 locale.
+- A network that allows UDP between your device and the server.
