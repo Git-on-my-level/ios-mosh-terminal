@@ -168,7 +168,9 @@ struct ConnectionErrorMapper {
         case .hostKeyMismatch:
             return ConnectionFailure(
                 title: "Host key changed",
-                message: "The host key doesn't match the saved one. Verify the server identity, then remove and re-add this host to trust the new key.",
+                message: "This server's key doesn't match the one you saved. Someone may be intercepting your connection. "
+                    + "Don't go on unless whoever runs the server confirms its key changed. Then tap Back, open Settings > Trusted Host Keys, "
+                    + "swipe left on this host to delete its saved key, and reconnect. Check the new fingerprint before you trust it.",
                 helpInfo: nil,
                 allowsRetry: false
             )
