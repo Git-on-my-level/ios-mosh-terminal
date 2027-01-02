@@ -24,6 +24,7 @@ final class LoopbackMoshEngine: MoshEngine, MoshEngineDebugProviding, @unchecked
     func updateTerminalSize(cols: Int, rows: Int) async {}
 
     func stop() async {
+        started = false
         onStateChange?(.idle)
     }
 

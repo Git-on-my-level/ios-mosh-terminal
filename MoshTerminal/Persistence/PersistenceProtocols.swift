@@ -23,6 +23,8 @@ protocol PrivateKeyManaging: PrivateKeyStoringAndListing, PrivateKeyDeleting, Pr
 
 protocol HostPersisting {
     func upsert(_ host: HostProfile) async throws
+    /// Changes a stored host in place. Does nothing if the host no longer exists.
+    func update(id: UUID, _ change: @escaping @Sendable (inout HostProfile) -> Void) async throws
 }
 
 protocol HostListing {

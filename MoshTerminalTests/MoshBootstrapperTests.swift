@@ -224,6 +224,69 @@ final class MoshBootstrapperTests: XCTestCase {
         XCTAssertEqual(result.connectInfo.udpPort, 60013)
     }
 
+    func testServerIsToldToListenOnTheAddressSSHReached() {
+        XCTAssertEqual(ManagedRemoteCommandBuilder.plainShellLaunchCommand, "mosh-server new -s")
+        XCTAssertTrue(ManagedRemoteCommandBuilder.managedTmuxLaunchCommand(for: UUID()).hasPrefix("mosh-server new -s -- tmux "))
+    }
+
+    func testTmuxSetupWithNoisyShellAsRoot() async throws {
+        let host = HostProfile(
+            displayName: "Noisy",
+            hostname: "example.com",
+            username: "root",
+            keyRefId: "key-1",
+            tmuxSetupConsent: .approved
+        )
+        let installCommand = "apt-get update && apt-get install -y tmux"
+        let client = StubSSHClient()
+        client.stub(command: ManagedRemoteCommandBuilder.tmuxPresenceCheckCommand, result: .success(.failureStatus))
+        client.stub(
+            command: ManagedRemoteCommandBuilder.packageManagerDetectionCommand,
+            result: .success(.stdout("Welcome!\napt-get\n"))
+        )
+        client.stub(command: ManagedRemoteCommandBuilder.currentUserIdCommand, result: .success(.stdout("Welcome!\n0\n")))
+        client.stub(command: installCommand, result: .success(.successNoOutput))
+        client.stub(command: ManagedRemoteCommandBuilder.tmuxPresenceCheckCommand, result: .success(.successNoOutput))
+        client.stub(
+            command: ManagedRemoteCommandBuilder.managedTmuxLaunchCommand(for: host.id),
+            result: .success(.connect(port: 60015, key: "managed="))
+        )
+
+        let result = try await MoshBootstrapper(sshClientFactory: { _ in client }).bootstrap(
+            host: host,
+            privateKey: Data("key".utf8),
+            passphrase: nil,
+            hostKeyPrompter: SSHHostKeyPrompt { _ in true },
+            resetManagedSession: false
+        )
+
+        XCTAssertEqual(result.persistenceOutcome, .managedTmuxActive)
+        // Package installs routinely go quiet for longer than an ordinary command's 15 seconds.
+        XCTAssertEqual(client.timeouts[installCommand], MoshBootstrapper.installTimeout)
+        XCTAssertEqual(client.timeouts[ManagedRemoteCommandBuilder.currentUserIdCommand], 15)
+    }
+
+    func testCancellingTheAttemptCancelsSSH() async {
+        let client = StubSSHClient()
+        client.hangsOnConnect = true
+        let host = HostProfile(displayName: "", hostname: "example.com", username: "mosh", keyRefId: "key-1")
+        let finished = expectation(description: "bootstrap stopped")
+        let task = Task {
+            _ = try? await MoshBootstrapper(sshClientFactory: { _ in client }).bootstrap(
+                host: host,
+                privateKey: Data(),
+                passphrase: nil,
+                hostKeyPrompter: SSHHostKeyPrompt { _ in true },
+                resetManagedSession: false
+            )
+            finished.fulfill()
+        }
+        while !client.isConnecting { await Task.yield() }
+        task.cancel()
+        await fulfillment(of: [finished], timeout: 2)
+        XCTAssertTrue(client.executedCommands.isEmpty)
+    }
+
     func testPlainShellModeAlwaysUsesPlainShellLaunch() async throws {
         let host = HostProfile(
             displayName: "Plain",
@@ -252,6 +315,14 @@ final class MoshBootstrapperTests: XCTestCase {
 private final class StubSSHClient: SSHClient, @unchecked Sendable {
     private var responsesByCommand: [String: [Result<SSHCommandResult, Error>]] = [:]
     private(set) var executedCommands: [String] = []
+    private(set) var timeouts: [String: TimeInterval] = [:]
+    var hangsOnConnect = false
+    private let lock = NSLock()
+    private var connectContinuation: CheckedContinuation<Void, Error>?
+
+    var isConnecting: Bool {
+        lock.withLock { connectContinuation != nil }
+    }
 
     func stub(command: String, result: Result<SSHCommandResult, Error>) {
         responsesByCommand[command, default: []].append(result)
@@ -269,14 +340,20 @@ private final class StubSSHClient: SSHClient, @unchecked Sendable {
         _ = username
         _ = privateKey
         _ = passphrase
+        if hangsOnConnect {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.withLock { connectContinuation = continuation }
+            }
+        }
     }
 
     func fetchHostKeyFingerprint() async throws -> String {
         "SHA256:test"
     }
 
-    func execute(command: String) async throws -> SSHCommandResult {
+    func execute(command: String, timeout: TimeInterval) async throws -> SSHCommandResult {
         executedCommands.append(command)
+        timeouts[command] = timeout
         guard var queue = responsesByCommand[command], !queue.isEmpty else {
             throw SSHClientError.commandFailed(exitStatus: 127, stderr: "No stub for command: \(command)")
         }
@@ -286,7 +363,13 @@ private final class StubSSHClient: SSHClient, @unchecked Sendable {
     }
 
     func disconnect() async {}
-    func cancel() async {}
+    func cancel() async {
+        let continuation = lock.withLock {
+            defer { connectContinuation = nil }
+            return connectContinuation
+        }
+        continuation?.resume(throwing: SSHClientError.cancelled)
+    }
 }
 
 private extension SSHCommandResult {

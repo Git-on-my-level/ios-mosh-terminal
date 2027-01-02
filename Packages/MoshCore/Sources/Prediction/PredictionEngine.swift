@@ -97,7 +97,7 @@ final class PredictionEngine {
     func updateNetworkSnapshot(_ snapshot: PredictionNetworkSnapshot) {
         localFrameSent = Int64(snapshot.lastSentStateNum)
         localFrameAcked = Int64(snapshot.lastAckedStateNum)
-        echoAck = Int64(snapshot.echoAck)
+        echoAck = Int64(clamping: snapshot.echoAck)
         srttMillis = snapshot.srttMillis.map { Int64($0) } ?? Constants.initialSrttMillis
     }
 

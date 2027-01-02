@@ -86,6 +86,11 @@ public final class TransportSender {
         }
     }
 
+    /// Repeats the current acknowledgement soon, for when the server appears to have missed it.
+    public func requestAck() {
+        ackDirty = true
+    }
+
     public func processAckThrough(_ ack: UInt64, nowMillis: UInt64) {
         guard ack >= lastAckedStateNum else {
             return
@@ -152,6 +157,8 @@ public final class TransportSender {
 
         var instruction = TransportInstruction(protocolVersion: 2)
         instruction.ackNum = ackNum
+        // The server keeps every state until told it may discard it, and throttles input once it holds 1024.
+        instruction.throwawayNum = lastAckedStateNum
         instruction.chaff = randomChaff()
 
         if includeStateDiff {
@@ -260,8 +267,9 @@ public final class TransportSender {
             lastActivityMillis = nowMillis
         }
 
-        if ackDirty && nextAckTimeMillis == nil {
-            nextAckTimeMillis = nowMillis + Constants.ackDelayMillis
+        if ackDirty {
+            let proposed = nowMillis + Constants.ackDelayMillis
+            nextAckTimeMillis = min(nextAckTimeMillis ?? proposed, proposed)
         }
 
         if keepaliveIntervalMillis > 0, nextKeepaliveTimeMillis == nil {
@@ -279,10 +287,14 @@ public final class TransportSender {
         guard let lastActivity = lastActivityMillis else {
             return false
         }
-        if nowMillis > lastActivity + Constants.activeRetryTimeoutMillis {
-            return false
-        }
-        return nowMillis >= lastSend + Constants.maxSendIntervalMillis
+        return nowMillis >= lastSend + resendInterval(nowMillis: nowMillis, lastActivity: lastActivity)
+    }
+
+    /// Backs off after a while without an ack, but never gives up: the user may not type again to trigger a send.
+    private func resendInterval(nowMillis: UInt64, lastActivity: UInt64) -> UInt64 {
+        nowMillis > lastActivity + Constants.activeRetryTimeoutMillis
+            ? Constants.ackIntervalMillis
+            : Constants.maxSendIntervalMillis
     }
 
     private func nextResendTime(nowMillis: UInt64, allowStale: Bool = false) -> UInt64? {
@@ -295,10 +307,7 @@ public final class TransportSender {
         guard let lastActivity = lastActivityMillis else {
             return nil
         }
-        if nowMillis > lastActivity + Constants.activeRetryTimeoutMillis {
-            return nil
-        }
-        return lastSend + Constants.maxSendIntervalMillis
+        return lastSend + resendInterval(nowMillis: nowMillis, lastActivity: lastActivity)
     }
 
     private func applyMinSendInterval(to candidate: UInt64) -> UInt64 {

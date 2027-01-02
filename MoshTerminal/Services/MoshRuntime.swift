@@ -91,6 +91,21 @@ actor MoshRuntime: PredictionNetworkSnapshotProviding {
         var livenessPolicy: LivenessPolicy = LivenessPolicy()
     }
 
+    /// Transport state kept across `stop()`. Restarting from zero would reuse nonces under the same key,
+    /// and the server ignores packets numbered below ones it has already seen.
+    private struct ParkedSession {
+        let serverHost: String
+        let udpPort: UInt16
+        let key: String
+        let framing: TransportFraming
+        let sender: TransportSender
+        let receiver: TransportReceiver
+
+        func matches(serverHost: String, udpPort: UInt16, key: String) -> Bool {
+            self.serverHost == serverHost && self.udpPort == udpPort && self.key == key
+        }
+    }
+
     private enum State {
         case idle
         case running
@@ -110,6 +125,9 @@ actor MoshRuntime: PredictionNetworkSnapshotProviding {
     private var receiver: TransportReceiver?
     private var receiveTask: Task<Void, Never>?
     private var tickTask: Task<Void, Never>?
+    private var tickSleepTask: Task<Void, Never>?
+    private var parkedSession: ParkedSession?
+    private var lastKey: String?
     private var hasEmittedConnected = false
     private var lastSize: TerminalSize?
     private var lastHeardMillis: UInt64?
@@ -142,7 +160,21 @@ actor MoshRuntime: PredictionNetworkSnapshotProviding {
 
     func start(serverHost: String, udpPort: UInt16, key: String, initialSize: TerminalSize) async throws {
         guard state == .idle else { return }
+
+        let session: ParkedSession
+        if let parkedSession, parkedSession.matches(serverHost: serverHost, udpPort: udpPort, key: key) {
+            session = parkedSession
+        } else {
+            guard key != lastKey else {
+                throw MoshEngineError.startFailed(message: "This session has ended.")
+            }
+            session = try makeSession(serverHost: serverHost, udpPort: udpPort, key: key)
+        }
+        let socket = try configuration.socketFactory(serverHost, udpPort)
+
         state = .running
+        parkedSession = session
+        lastKey = key
         hasEmittedConnected = false
         lastSize = initialSize
         lastHeardMillis = Clock.nowMillis()
@@ -150,19 +182,36 @@ actor MoshRuntime: PredictionNetworkSnapshotProviding {
         consecutiveCorruptPackets = 0
         consecutiveUnreachableSends = 0
 
+        session.sender.setConnected(true, nowMillis: Clock.nowMillis())
+        session.sender.currentState.append(.resize(cols: initialSize.cols, rows: initialSize.rows))
+
+        self.socket = socket
+        self.framing = session.framing
+        self.sender = session.sender
+        self.receiver = session.receiver
+
+        receiveTask = Task { [weak self] in
+            await self?.runReceiveLoop()
+        }
+        tickTask = Task { [weak self] in
+            await self?.runTickLoop()
+        }
+    }
+
+    private func makeSession(serverHost: String, udpPort: UInt16, key: String) throws -> ParkedSession {
         let sessionKey = try SessionKey.decode(key)
         let ocbSession = try OCBSession(key16: sessionKey)
         let packetCodec = OCBPacketCodec(session: ocbSession)
         let framing = TransportFraming(packetCodec: packetCodec)
         let sender = TransportSender(keepaliveIntervalMillis: configuration.keepaliveIntervalMillis)
-        sender.setConnected(true, nowMillis: Clock.nowMillis())
-        sender.currentState.append(.resize(cols: initialSize.cols, rows: initialSize.rows))
 
+        // The receiver only calls these from `runReceiveLoop`, so they already run on this actor. Spawning a
+        // task per event would let terminal output arrive out of order.
         let outputHandler: (Data) -> Void = { [weak self] data in
-            Task { await self?.emitOutput(data) }
+            self?.assumeIsolated { $0.emitOutput(data) }
         }
         let resizeHandler: (Int, Int) -> Void = { [weak self] cols, rows in
-            Task { await self?.emitRemoteResize(cols: cols, rows: rows) }
+            self?.assumeIsolated { $0.emitRemoteResize(cols: cols, rows: rows) }
         }
 #if DEBUG
         let debugLogger = self.debugLogger
@@ -175,7 +224,7 @@ actor MoshRuntime: PredictionNetworkSnapshotProviding {
 #endif
         }
         let echoAckStandaloneHandler: (UInt64) -> Void = { [weak self] value in
-            Task { await self?.emitEchoAck(value) }
+            self?.assumeIsolated { $0.emitEchoAck(value) }
         }
         let receiver = TransportReceiver(
             transportSender: sender,
@@ -190,24 +239,20 @@ actor MoshRuntime: PredictionNetworkSnapshotProviding {
             }
         )
 
-        let socket = try configuration.socketFactory(serverHost, udpPort)
-
-        self.socket = socket
-        self.framing = framing
-        self.sender = sender
-        self.receiver = receiver
-
-        receiveTask = Task { [weak self] in
-            await self?.runReceiveLoop()
-        }
-        tickTask = Task { [weak self] in
-            await self?.runTickLoop()
-        }
+        return ParkedSession(
+            serverHost: serverHost,
+            udpPort: udpPort,
+            key: key,
+            framing: framing,
+            sender: sender,
+            receiver: receiver
+        )
     }
 
     func sendInput(_ data: Data) async {
         guard state == .running, !data.isEmpty else { return }
         sender?.currentState.append(.keystroke(data))
+        wakeTickLoop()
     }
 
     func resize(cols: Int, rows: Int) async {
@@ -215,6 +260,7 @@ actor MoshRuntime: PredictionNetworkSnapshotProviding {
         lastSize = size
         guard state == .running else { return }
         sender?.currentState.append(.resize(cols: cols, rows: rows))
+        wakeTickLoop()
     }
 
     func stop() async {
@@ -244,6 +290,7 @@ actor MoshRuntime: PredictionNetworkSnapshotProviding {
         case user
         case remote
         case failure
+        case integrityFailure
         case liveness
     }
 
@@ -255,11 +302,15 @@ actor MoshRuntime: PredictionNetworkSnapshotProviding {
         tickTask?.cancel()
         receiveTask = nil
         tickTask = nil
+        wakeTickLoop()
         socket?.close()
         socket = nil
         framing = nil
         sender = nil
         receiver = nil
+        if reason == .remote || reason == .integrityFailure {
+            parkedSession = nil
+        }
         state = .idle
 
         if reason == .remote || reason == .liveness {
@@ -297,6 +348,7 @@ actor MoshRuntime: PredictionNetworkSnapshotProviding {
                     predictionNetworkStore.setLastAcked(currentAck)
                 }
                 consecutiveCorruptPackets = 0
+                wakeTickLoop()
                 if !hasEmittedConnected {
                     hasEmittedConnected = true
 #if DEBUG
@@ -319,7 +371,7 @@ actor MoshRuntime: PredictionNetworkSnapshotProviding {
                         logLivenessEvent(.failed(error: "Integrity failure"))
 #endif
                         emitEvent(.failed(.integrityFailure))
-                        await stopInternal(reason: .failure)
+                        await stopInternal(reason: .integrityFailure)
                         break
                     }
                     lastHeardMillis = now
@@ -352,11 +404,8 @@ actor MoshRuntime: PredictionNetworkSnapshotProviding {
             }
 
             if sleepMillis > 0 {
-                do {
-                    try await Task.sleep(nanoseconds: sleepMillis * 1_000_000)
-                } catch {
-                    break
-                }
+                await sleepUntilWoken(millis: sleepMillis)
+                if Task.isCancelled { break }
             }
 
             guard let sender, let framing, let socket else { break }
@@ -413,6 +462,22 @@ actor MoshRuntime: PredictionNetworkSnapshotProviding {
                 }
             }
         }
+    }
+
+    /// The next deadline can be seconds away, so new input and new acks must cut the sleep short.
+    private func sleepUntilWoken(millis: UInt64) async {
+        let sleep = Task { _ = try? await Task.sleep(nanoseconds: millis * 1_000_000) }
+        tickSleepTask = sleep
+        await withTaskCancellationHandler {
+            await sleep.value
+        } onCancel: {
+            sleep.cancel()
+        }
+    }
+
+    private func wakeTickLoop() {
+        tickSleepTask?.cancel()
+        tickSleepTask = nil
     }
 
     private func emitOutput(_ data: Data) {
@@ -477,6 +542,10 @@ actor MoshRuntime: PredictionNetworkSnapshotProviding {
     private func handleSendError(_ error: Error) -> MoshEngineError? {
         if let socketError = error as? DatagramSocketError {
             if case .sendFailed(let errno) = socketError {
+                if isTransientErrno(errno) {
+                    // Same as a lost datagram: the sender retransmits it.
+                    return nil
+                }
                 if isUnreachableErrno(errno) {
                     consecutiveUnreachableSends += 1
 #if DEBUG
@@ -490,6 +559,10 @@ actor MoshRuntime: PredictionNetworkSnapshotProviding {
             }
         }
         return .startFailed(message: error.localizedDescription)
+    }
+
+    private func isTransientErrno(_ value: Int32) -> Bool {
+        [EAGAIN, EWOULDBLOCK, ENOBUFS, EINTR].contains(value)
     }
 
     private func isUnreachableErrno(_ value: Int32) -> Bool {

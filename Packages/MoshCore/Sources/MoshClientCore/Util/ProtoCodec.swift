@@ -55,7 +55,7 @@ struct ProtoReader {
             throw ProtoCodecError.lengthOverflow
         }
         let length = Int(length64)
-        guard offset + length <= data.count else {
+        guard length <= data.count - offset else {
             throw ProtoCodecError.truncated
         }
         let slice = data.subdata(in: offset..<(offset + length))
@@ -89,7 +89,7 @@ struct ProtoReader {
         guard bytes >= 0 else {
             throw ProtoCodecError.lengthOverflow
         }
-        guard offset + bytes <= data.count else {
+        guard bytes <= data.count - offset else {
             throw ProtoCodecError.truncated
         }
         offset += bytes

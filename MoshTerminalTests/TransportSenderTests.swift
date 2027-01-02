@@ -96,7 +96,7 @@ final class TransportSenderTests: XCTestCase {
         XCTAssertFalse(resent[0].diff.isEmpty)
     }
 
-    func testTransportSenderStopsResendAfterActiveRetryTimeout() {
+    func testUnackedInputIsStillResentAfterALongOutage() {
         let rng = DeterministicRandomSource(bytes: [0])
         let sender = TransportSender(randomBytes: rng.next)
         sender.setConnected(true, nowMillis: 0)
@@ -104,11 +104,40 @@ final class TransportSenderTests: XCTestCase {
 
         _ = sender.tick(nowMillis: 8)
 
-        let timeout = UInt64(8) + TransportSender.Constants.activeRetryTimeoutMillis + 1
-        let instructions = sender.tick(nowMillis: timeout)
-        if !instructions.isEmpty {
-            XCTAssertTrue(instructions.allSatisfy { $0.diff.isEmpty })
+        // Resent at the slow rate: without this, the last keys typed before an outage never arrive.
+        var resent: [UInt64] = []
+        for now in stride(from: UInt64(20_000), through: 30_000, by: 100) {
+            if sender.tick(nowMillis: now).contains(where: { $0.newNum == 1 && !$0.diff.isEmpty }) {
+                resent.append(now)
+            }
         }
+        XCTAssertFalse(resent.isEmpty)
+        XCTAssertLessThanOrEqual(resent.count, 4)
+    }
+
+    func testInstructionsTellTheServerWhichStatesItMayDiscard() {
+        let sender = TransportSender()
+        sender.setConnected(true, nowMillis: 0)
+        sender.currentState.append(.keystroke(Data("a".utf8)))
+        XCTAssertEqual(sender.tick(nowMillis: 8).first?.throwawayNum, 0)
+
+        sender.processAckThrough(1, nowMillis: 50)
+        sender.currentState.append(.keystroke(Data("b".utf8)))
+        let next = sender.tick(nowMillis: 100).first
+        XCTAssertEqual(next?.newNum, 2)
+        XCTAssertEqual(next?.throwawayNum, 1)
+    }
+
+    func testLaterOutputIsAckedAsPromptlyAsTheFirst() {
+        let sender = TransportSender()
+        sender.setConnected(true, nowMillis: 0)
+        sender.setAckNum(1)
+        _ = sender.tick(nowMillis: 0)
+        XCTAssertEqual(sender.tick(nowMillis: 100).first?.ackNum, 1)
+
+        sender.setAckNum(2)
+        XCTAssertTrue(sender.tick(nowMillis: 200).isEmpty)
+        XCTAssertEqual(sender.tick(nowMillis: 300).first?.ackNum, 2)
     }
 
     func testTransportSenderEmitsKeepaliveWhenIdle() {

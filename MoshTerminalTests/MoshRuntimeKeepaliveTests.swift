@@ -50,6 +50,158 @@ final class MoshRuntimeKeepaliveTests: XCTestCase {
 
         await runtime.stop()
     }
+
+    func testInputIsSentWithoutWaitingForTheNextKeepalive() async throws {
+        let server = try makeServer()
+        let runtime = try await startRuntime(sockets: [MockMoshDatagramSocket(server: server)])
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        let sent = expectation(description: "keystroke reached server")
+        server.onDiff = { _ in sent.fulfill() }
+        await runtime.sendInput(Data("a".utf8))
+
+        // The next scheduled send is 5 seconds away.
+        await fulfillment(of: [sent], timeout: 2)
+        await runtime.stop()
+    }
+
+    func testFullSendBufferDoesNotEndTheSession() async throws {
+        let server = try makeServer()
+        let socket = MockMoshDatagramSocket(server: server)
+        socket.failNextSends(with: [ENOBUFS, EAGAIN])
+        let connected = expectation(description: "connected after retransmit")
+        let failed = expectation(description: "failed")
+        failed.isInverted = true
+        let runtime = try await startRuntime(sockets: [socket], onEvent: { event in
+            switch event {
+            case .connected: connected.fulfill()
+            case .failed: failed.fulfill()
+            case .disconnected: break
+            }
+        })
+
+        await fulfillment(of: [connected, failed], timeout: 2)
+        await runtime.stop()
+    }
+
+    func testRestartContinuesTheSessionWithoutReusingNonces() async throws {
+        let server = try makeServer()
+        let first = MockMoshDatagramSocket(server: server)
+        let second = MockMoshDatagramSocket(server: server)
+        let runtime = try await startRuntime(sockets: [first, second])
+        try await Task.sleep(nanoseconds: 300_000_000)
+        await runtime.stop()
+        try await start(runtime)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        await runtime.stop()
+
+        XCTAssertFalse(first.sentNonces.isEmpty)
+        let resumed = try XCTUnwrap(second.sentNonces.first)
+        XCTAssertTrue(first.sentNonces.allSatisfy { $0.lexicographicallyPrecedes(resumed) })
+    }
+
+    func testSessionEndedByTheServerCannotRestartWithItsKey() async throws {
+        let server = try makeServer()
+        let ended = expectation(description: "server ended session")
+        let runtime = try await startRuntime(
+            sockets: [MockMoshDatagramSocket(server: server), MockMoshDatagramSocket(server: server)],
+            onEvent: { if case .disconnected = $0 { ended.fulfill() } }
+        )
+        server.reply = { _ in TransportInstruction(protocolVersion: 2, newNum: .max) }
+        await runtime.sendInput(Data("exit".utf8))
+        await fulfillment(of: [ended], timeout: 5)
+
+        do {
+            try await start(runtime)
+            XCTFail("Reusing the key would repeat nonces.")
+        } catch {}
+    }
+
+    func testOutputKeepsServerOrder() async throws {
+        let chunks = (0..<500).map { Data("\($0);".utf8) }
+        var diff = ProtoWriter()
+        for chunk in chunks {
+            var bytes = ProtoWriter()
+            bytes.writeKey(fieldNumber: 4, wireType: 2)
+            bytes.writeLengthDelimited(chunk)
+            var instruction = ProtoWriter()
+            instruction.writeKey(fieldNumber: 2, wireType: 2)
+            instruction.writeLengthDelimited(bytes.data)
+            diff.writeKey(fieldNumber: 1, wireType: 2)
+            diff.writeLengthDelimited(instruction.data)
+        }
+        let server = try makeServer()
+        let payload = diff.data
+        server.reply = { TransportInstruction(protocolVersion: 2, newNum: 1, ackNum: $0.newNum, diff: payload) }
+
+        let received = OutputLog()
+        let done = expectation(description: "all output")
+        let runtime = try await startRuntime(sockets: [MockMoshDatagramSocket(server: server)], onOutput: { data in
+            if received.append(data) == chunks.count { done.fulfill() }
+        })
+        await fulfillment(of: [done], timeout: 5)
+        await runtime.stop()
+
+        XCTAssertEqual(received.chunks, chunks)
+    }
+
+    private static let key = "AAAAAAAAAAAAAAAAAAAAAA"
+
+    private func makeServer() throws -> MockMoshServer {
+        try MockMoshServer(sessionKey: SessionKey.decode(Self.key))
+    }
+
+    private func startRuntime(
+        sockets: [MockMoshDatagramSocket],
+        onOutput: (@Sendable (Data) -> Void)? = nil,
+        onEvent: (@Sendable (MoshRuntime.Event) -> Void)? = nil
+    ) async throws -> MoshRuntime {
+        let pending = SocketQueue(sockets)
+        var config = MoshRuntime.Configuration()
+        config.socketFactory = { _, _ in pending.next() }
+        let runtime = MoshRuntime(configuration: config)
+        await runtime.setHandlers(onOutput: onOutput, onRemoteResize: nil, onEvent: onEvent, onEchoAck: nil)
+        try await start(runtime)
+        return runtime
+    }
+
+    private func start(_ runtime: MoshRuntime) async throws {
+        try await runtime.start(
+            serverHost: "127.0.0.1",
+            udpPort: 60000,
+            key: Self.key,
+            initialSize: TerminalSize(cols: 80, rows: 24)
+        )
+    }
+}
+
+private final class SocketQueue: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sockets: [MockMoshDatagramSocket]
+
+    init(_ sockets: [MockMoshDatagramSocket]) {
+        self.sockets = sockets
+    }
+
+    func next() -> MockMoshDatagramSocket {
+        lock.withLock { sockets.removeFirst() }
+    }
+}
+
+private final class OutputLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [Data] = []
+
+    var chunks: [Data] {
+        lock.withLock { stored }
+    }
+
+    func append(_ data: Data) -> Int {
+        lock.withLock {
+            stored.append(data)
+            return stored.count
+        }
+    }
 }
 
 private final class MockMoshDatagramSocket: DatagramSocket, @unchecked Sendable {
@@ -59,6 +211,16 @@ private final class MockMoshDatagramSocket: DatagramSocket, @unchecked Sendable 
     private let stream: AsyncThrowingStream<Data, Error>
     private var iterator: AsyncThrowingStream<Data, Error>.Iterator
     private let server: MockMoshServer
+    private var pendingErrors: [Int32] = []
+    private var nonces: [Data] = []
+
+    var sentNonces: [Data] {
+        stateLock.withLock { nonces }
+    }
+
+    func failNextSends(with errors: [Int32]) {
+        stateLock.withLock { pendingErrors = errors }
+    }
 
     init(server: MockMoshServer) {
         self.server = server
@@ -72,9 +234,15 @@ private final class MockMoshDatagramSocket: DatagramSocket, @unchecked Sendable 
     func send(_ data: Data) throws {
         stateLock.lock()
         let closed = isClosed
+        let error = pendingErrors.isEmpty ? nil : pendingErrors.removeFirst()
+        nonces.append(data.prefix(8))
         stateLock.unlock()
         if closed {
             throw DatagramSocketError.closed
+        }
+
+        if let error {
+            throw DatagramSocketError.sendFailed(errno: error)
         }
 
         let responses = server.handleInbound(data)
@@ -103,7 +271,21 @@ private final class MockMoshDatagramSocket: DatagramSocket, @unchecked Sendable 
     }
 }
 
-private final class MockMoshServer {
+private final class MockMoshServer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var diffHandler: ((Data) -> Void)?
+    private var replyHandler: ((TransportInstruction) -> TransportInstruction)?
+
+    var onDiff: ((Data) -> Void)? {
+        get { lock.withLock { diffHandler } }
+        set { lock.withLock { diffHandler = newValue } }
+    }
+
+    var reply: ((TransportInstruction) -> TransportInstruction)? {
+        get { lock.withLock { replyHandler } }
+        set { lock.withLock { replyHandler = newValue } }
+    }
+
     private let framing: MockServerFraming
     private let mtu: Int
 
@@ -118,6 +300,12 @@ private final class MockMoshServer {
         do {
             guard let instruction = try framing.processInboundDatagram(datagram) else {
                 return []
+            }
+            if !instruction.diff.isEmpty {
+                onDiff?(instruction.diff)
+            }
+            if let reply {
+                return try framing.makeOutboundDatagrams(instruction: reply(instruction), mtu: mtu)
             }
             var response = TransportInstruction(protocolVersion: 2)
             if instruction.newNum != 0 {

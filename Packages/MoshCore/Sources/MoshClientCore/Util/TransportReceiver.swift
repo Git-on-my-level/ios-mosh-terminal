@@ -107,11 +107,16 @@ public final class TransportReceiver {
             return
         }
 
-        guard !instruction.diff.isEmpty else {
+        // Number 0 marks a bare acknowledgement. Every other number names a server state, including
+        // empty ones, which the server later uses as the base of a diff.
+        guard instruction.newNum != 0 else {
             return
         }
 
-        guard remoteStateTracker.canApply(instruction) else {
+        guard instruction.newNum > remoteStateTracker.lastAppliedRemoteNum,
+              remoteStateTracker.canApply(instruction) else {
+            // The server is building on a state we don't hold, so it has not heard our latest ack.
+            transportSender.requestAck()
             return
         }
 
