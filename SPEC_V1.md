@@ -107,13 +107,13 @@ Global only:
 ### 6.2 Bootstrap flow
 - Connect via SSH using selected private key
 - If host uses managed persistence, launch `mosh-server` through app-managed tmux:
-  - `mosh-server new -- tmux -u new-session -A -s moshterminal_<hostIdPrefix>`
+  - `mosh-server new -s -- tmux -u new-session -A -s moshterminal_<hostIdPrefix>`
 - If `tmux` is missing:
   - Prompt once per host for install consent
   - Show exact install command selected from detected package manager (`apt-get`, `dnf`, `yum`, `zypper`, `pacman`, `apk`, `brew`, `pkg`)
   - If approved, run installer command (non-interactive sudo where needed)
   - If setup fails, continue with plain shell and show non-blocking persistence warning with retry setup
-- Otherwise execute plain `mosh-server new`
+- Otherwise execute plain `mosh-server new -s`
 - Parse output line:
   - `MOSH CONNECT <udpPort> <base64Key>`
 - Parse UDP port and session key

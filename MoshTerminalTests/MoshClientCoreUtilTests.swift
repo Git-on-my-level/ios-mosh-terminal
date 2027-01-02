@@ -485,6 +485,64 @@ final class MoshClientCoreUtilTests: XCTestCase {
         XCTAssertTrue(applier.appliedEvents.isEmpty)
     }
 
+    func testTransportReceiverTracksEmptyServerStates() throws {
+        let sender = TransportSender()
+        let applier = TestHostDiffApplier()
+        let receiver = TransportReceiver(transportSender: sender, hostApplier: applier.asHostApplier())
+
+        try receiver.process(TransportInstruction(protocolVersion: 2, oldNum: 0, newNum: 1), nowMillis: 0)
+        XCTAssertEqual(sender.ackNum, 1)
+
+        let diff = encodeHostMessageDiff([encodeHostBytesInstruction(Data("x".utf8))])
+        try receiver.process(TransportInstruction(protocolVersion: 2, oldNum: 1, newNum: 2, diff: diff), nowMillis: 0)
+        XCTAssertEqual(applier.appliedEvents, [.hostBytes(Data("x".utf8))])
+        XCTAssertEqual(sender.ackNum, 2)
+    }
+
+    func testTransportReceiverRepeatsAckWhenServerMissedIt() throws {
+        let sender = TransportSender()
+        sender.setConnected(true, nowMillis: 0)
+        let receiver = TransportReceiver(transportSender: sender, hostApplier: TestHostDiffApplier().asHostApplier())
+        let diff = encodeHostMessageDiff([encodeHostBytesInstruction(Data("x".utf8))])
+        let instruction = TransportInstruction(protocolVersion: 2, oldNum: 0, newNum: 1, diff: diff)
+
+        try receiver.process(instruction, nowMillis: 0)
+        _ = sender.tick(nowMillis: 0)
+        XCTAssertEqual(sender.tick(nowMillis: 100).count, 1)
+
+        try receiver.process(instruction, nowMillis: 400)
+        _ = sender.tick(nowMillis: 400)
+        XCTAssertEqual(sender.tick(nowMillis: 500).first?.ackNum, 1)
+    }
+
+    func testServerCannotRequestAnUnusableTerminalSize() throws {
+        func diff(cols: UInt64, rows: UInt64) -> Data {
+            var size = ProtoWriter()
+            size.writeKey(fieldNumber: 5, wireType: 0)
+            size.writeVarint(cols)
+            size.writeKey(fieldNumber: 6, wireType: 0)
+            size.writeVarint(rows)
+            var instruction = ProtoWriter()
+            instruction.writeKey(fieldNumber: 3, wireType: 2)
+            instruction.writeLengthDelimited(size.data)
+            return encodeHostMessageDiff([instruction.data])
+        }
+        XCTAssertEqual(try HostMessageCodec.decode(data: diff(cols: 80, rows: 24)), [.resize(cols: 80, rows: 24)])
+        for (cols, rows) in [(UInt64(Int32.max), UInt64(24)), (80, UInt64(Int32.max)), (0, 24), (80, 0)] {
+            XCTAssertThrowsError(try HostMessageCodec.decode(data: diff(cols: cols, rows: rows)))
+        }
+    }
+
+    func testOversizedProtobufLengthIsRejected() {
+        // Field 6, then an unknown field 9, each claiming Int.max bytes after a valid prefix.
+        for key in [UInt8(0x32), 0x4A] {
+            let data = Data([0x08, 0x02, key] + [UInt8](repeating: 0xFF, count: 8) + [0x7F])
+            XCTAssertThrowsError(try TransportInstruction(decode: data)) { error in
+                XCTAssertEqual(error as? ProtoCodecError, .truncated)
+            }
+        }
+    }
+
     func testTransportReceiverProcessesAckNum() throws {
         let sender = TransportSender()
         sender.setConnected(true, nowMillis: 0)

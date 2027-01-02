@@ -22,8 +22,9 @@ final class UnavailableSSHClient: SSHClient {
         throw SSHClientError.libraryUnavailable
     }
 
-    func execute(command: String) async throws -> SSHCommandResult {
+    func execute(command: String, timeout: TimeInterval) async throws -> SSHCommandResult {
         _ = command
+        _ = timeout
         throw SSHClientError.libraryUnavailable
     }
 

@@ -60,7 +60,9 @@ private enum ManagedRemotePackageManager: String, CaseIterable {
 }
 
 struct ManagedRemoteCommandBuilder {
-    static let plainShellLaunchCommand = "mosh-server new"
+    /// `-s` binds to the address SSH reached. Without it mosh-server listens on IPv4 only, so a host reached
+    /// over IPv6 never answers.
+    static let plainShellLaunchCommand = "mosh-server new -s"
     static let tmuxPresenceCheckCommand = "command -v tmux >/dev/null 2>&1"
     static let currentUserIdCommand = "id -u"
 
@@ -89,7 +91,7 @@ struct ManagedRemoteCommandBuilder {
         // as its own command separator. tmux then runs two commands:
         //   1. new-session -A -s <name>   (create or attach)
         //   2. set -g mouse on             (enable mouse for scroll gesture support)
-        return "mosh-server new -- tmux -u new-session -A -s \(sessionName) \\; set -g mouse on"
+        return "mosh-server new -s -- tmux -u new-session -A -s \(sessionName) \\; set -g mouse on"
     }
 
     static func resetManagedTmuxSessionCommand(for hostId: UUID) -> String {
@@ -99,6 +101,9 @@ struct ManagedRemoteCommandBuilder {
 }
 
 final class MoshBootstrapper: Sendable {
+    /// Package managers can go quiet for minutes while they refresh indexes.
+    static let installTimeout: TimeInterval = 300
+
     private let sshClientFactory: SSHClientFactory
 
     init(sshClientFactory: @escaping SSHClientFactory) {
@@ -117,6 +122,28 @@ final class MoshBootstrapper: Sendable {
             Task { await client.disconnect() }
         }
 
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await bootstrap(
+                client: client,
+                host: host,
+                privateKey: privateKey,
+                passphrase: passphrase,
+                resetManagedSession: resetManagedSession
+            )
+        } onCancel: {
+            // Otherwise an abandoned attempt keeps running and can prompt for trust or leave a stray server.
+            Task { await client.cancel() }
+        }
+    }
+
+    private func bootstrap(
+        client: SSHClient,
+        host: HostProfile,
+        privateKey: Data,
+        passphrase: String?,
+        resetManagedSession: Bool
+    ) async throws -> MoshBootstrapResult {
         try await client.connect(
             host: host.hostname,
             port: host.sshPort,
@@ -268,7 +295,7 @@ final class MoshBootstrapper: Sendable {
                 )
             case .approved:
                 do {
-                    let installResult = try await client.execute(command: installCommand)
+                    let installResult = try await client.execute(command: installCommand, timeout: Self.installTimeout)
                     if installResult.exitStatus != 0 {
                         return try await bootstrapPlainShell(
                             client: client,
@@ -375,11 +402,7 @@ final class MoshBootstrapper: Sendable {
         let packageManagerResult = try await client.execute(command: ManagedRemoteCommandBuilder.packageManagerDetectionCommand)
         guard packageManagerResult.exitStatus == 0 else { return nil }
 
-        let token = packageManagerResult.stdout
-            .split(whereSeparator: \.isNewline)
-            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first { !$0.isEmpty } ?? ""
-        guard token != "none", let packageManager = ManagedRemotePackageManager(rawValue: token) else {
+        guard let packageManager = ManagedRemotePackageManager(rawValue: Self.lastLine(of: packageManagerResult)) else {
             return nil
         }
 
@@ -388,9 +411,16 @@ final class MoshBootstrapper: Sendable {
         }
 
         let userIdResult = try await client.execute(command: ManagedRemoteCommandBuilder.currentUserIdCommand)
-        let isRoot = userIdResult.stdout
-            .trimmingCharacters(in: .whitespacesAndNewlines) == "0"
+        let isRoot = Self.lastLine(of: userIdResult) == "0"
         return packageManager.installTmuxCommand(useSudo: !isRoot)
+    }
+
+    /// The command's own output. Shell startup files can print before it.
+    private static func lastLine(of result: SSHCommandResult) -> String {
+        result.stdout
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .last { !$0.isEmpty } ?? ""
     }
 
     private static func describe(_ result: SSHCommandResult) -> String? {

@@ -20,6 +20,14 @@ final class PredictionEngineInputTests: XCTestCase {
         XCTAssertTrue(rowCells.contains(where: { $0.col == 2 && $0.replacement?.char == "c" }))
     }
 
+    func testHugeEchoAckFromServerDoesNotTrap() {
+        let engine = PredictionEngine()
+        engine.updateNetworkSnapshot(
+            PredictionNetworkSnapshot(lastSentStateNum: 1, lastAckedStateNum: 1, echoAck: .max, srttMillis: nil)
+        )
+        XCTAssertEqual(engine.debugMetrics.echoAck, .max)
+    }
+
     func testBackspaceMarksUnknownCellAndMovesCursorLeft() {
         let grid = FakeDisplayGrid(cols: 10, rows: 3, cursorRow: 0, cursorCol: 3)
         let engine = PredictionEngine()

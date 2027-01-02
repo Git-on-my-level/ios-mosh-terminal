@@ -43,6 +43,19 @@ final class RepositoryTests: XCTestCase {
         XCTAssertEqual(replaced, [hostB])
     }
 
+    func testHostRepositoryUpdateChangesOnlyAStoredHost() async throws {
+        let repo = HostRepository(store: JSONStore(fileURL: makeTempFileURL()))
+        let host = HostProfile(displayName: "Lab", hostname: "lab.example.com", username: "mosh", keyRefId: "key-1")
+        try await repo.upsert(host)
+
+        try await repo.update(id: host.id) { $0.tmuxSetupConsent = .declined }
+        try await repo.update(id: UUID()) { $0.tmuxSetupConsent = .declined }
+
+        let all = try await repo.all()
+        XCTAssertEqual(all.map(\.displayName), ["Lab"])
+        XCTAssertEqual(all.map(\.tmuxSetupConsent), [.declined])
+    }
+
     func testTrustedHostKeyRepositoryDeduplicatesAndSorts() async throws {
         let store = JSONStore(fileURL: makeTempFileURL())
         let repo = TrustedHostKeyRepository(store: store)

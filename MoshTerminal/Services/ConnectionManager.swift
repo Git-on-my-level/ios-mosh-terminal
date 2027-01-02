@@ -57,6 +57,8 @@ final class ConnectionManager: ObservableObject {
         var passphrasePrompter: SSHKeyPassphrasePrompting = SSHKeyPassphrasePrompt.denyAll
         var controller: TerminalSessionController?
         var engine: MoshEngine?
+        /// The stopped engine that owns `lastConnectInfo`'s transport state. Only this engine may resume it.
+        var resumableEngine: MoshEngine?
         var lastConnectInfo: MoshConnectInfo?
         var reconnectOnLifecycle = false
 
@@ -68,6 +70,11 @@ final class ConnectionManager: ObservableObject {
 
         var reconnectBackoff: ReconnectBackoffState
         var autoReconnectAllowed = true
+        var connectedAt: Date?
+
+        /// Everything the terminal sends, drained by one task so keystrokes stay in order.
+        let terminalEvents: AsyncStream<TerminalEvent>
+        let terminalEventSink: AsyncStream<TerminalEvent>.Continuation
 
         init(
             host: HostProfile,
@@ -79,7 +86,17 @@ final class ConnectionManager: ObservableObject {
                 policy: reconnectBackoffPolicy,
                 randomUnit: reconnectRandomUnit
             )
+            (terminalEvents, terminalEventSink) = AsyncStream.makeStream()
         }
+
+        deinit {
+            terminalEventSink.finish()
+        }
+    }
+
+    private enum TerminalEvent: Sendable {
+        case input(Data)
+        case resize(TerminalSize)
     }
 
     struct DebugSnapshot: Sendable, Equatable {
@@ -207,6 +224,7 @@ final class ConnectionManager: ObservableObject {
         if clearSession {
             session.controller = nil
             session.lastConnectInfo = nil
+            session.resumableEngine = nil
             sessions[hostId] = nil
             statesByHostId[hostId] = nil
             failuresByHostId[hostId] = nil
@@ -256,7 +274,7 @@ final class ConnectionManager: ObservableObject {
         }
 
         do {
-            try await hostRepository.upsert(host)
+            try await hostRepository.update(id: hostId) { $0.tmuxSetupConsent = consent }
         } catch {
             return
         }
@@ -320,7 +338,8 @@ final class ConnectionManager: ObservableObject {
             guard session.reconnectOnLifecycle else { return }
         }
         guard session.lastConnectInfo != nil || state(for: hostId) != .idle else { return }
-        guard networkPathService.isSatisfied else { return }
+        // `pathInfo` publishes before it changes, so during this event `isSatisfied` still reads the old path.
+        guard reason == .networkSatisfied || networkPathService.isSatisfied else { return }
         guard appLifecycleService.state == .foreground else { return }
         guard session.connectTask == nil else { return }
         guard !isConnecting(state(for: hostId)) else { return }
@@ -363,6 +382,7 @@ final class ConnectionManager: ObservableObject {
             reconnectRandomUnit: reconnectRandomUnit
         )
         sessions[host.id] = created
+        forwardTerminalEvents(from: created)
         initializePersistenceOutcomeForHostConfiguration(host)
         return created
     }
@@ -402,8 +422,9 @@ final class ConnectionManager: ObservableObject {
 
         if isReconnect {
             setState(.reconnecting, hostId: hostId)
-            if let connectInfo = session.lastConnectInfo {
+            if let connectInfo = session.lastConnectInfo, let engine = session.resumableEngine {
                 let resumed = await attemptEngineStart(
+                    engine,
                     hostId: hostId,
                     connectInfo: connectInfo,
                     controller: controller,
@@ -411,7 +432,11 @@ final class ConnectionManager: ObservableObject {
                     token: token
                 )
                 if resumed { return }
+                guard session.connectToken == token else { return }
                 await stopEngine(hostId: hostId)
+                guard session.connectToken == token else { return }
+                // The failed resume is not the outcome; a fresh bootstrap follows.
+                setFailure(nil, hostId: hostId)
             }
         }
 
@@ -443,12 +468,14 @@ final class ConnectionManager: ObservableObject {
 #endif
             guard session.connectToken == token else { return }
             session.lastConnectInfo = bootstrapResult.connectInfo
+            session.resumableEngine = nil
             if bootstrapResult.persistenceOutcome == .managedTmuxActive {
                 hostsRequiringManagedSessionReset.remove(hostId)
             }
             setPersistenceOutcome(bootstrapResult.persistenceOutcome, hostId: hostId)
             setState(.connectingUDP, hostId: hostId)
             _ = await attemptEngineStart(
+                moshEngineFactory(),
                 hostId: hostId,
                 connectInfo: bootstrapResult.connectInfo,
                 controller: controller,
@@ -465,6 +492,7 @@ final class ConnectionManager: ObservableObject {
     }
 
     private func attemptEngineStart(
+        _ engine: MoshEngine,
         hostId: UUID,
         connectInfo: MoshConnectInfo,
         controller: TerminalSessionController?,
@@ -472,7 +500,6 @@ final class ConnectionManager: ObservableObject {
         token: UUID
     ) async -> Bool {
         guard let session = sessions[hostId], session.connectToken == token else { return false }
-        let engine = moshEngineFactory()
         session.engine = engine
         attachEngine(engine, hostId: hostId, controller: controller)
 
@@ -535,7 +562,9 @@ final class ConnectionManager: ObservableObject {
         engine.onOutput = { [weak self, weak controller, weak engine] data in
             Task { @MainActor in
                 guard let self, let controller, let engine else { return }
-                guard self.sessions[hostId]?.engine === engine else { return }
+                // A stopped engine's last output is already acked, so a resumed session never gets it again.
+                guard let session = self.sessions[hostId],
+                      session.engine === engine || session.resumableEngine === engine else { return }
                 controller.feedOutput(data)
             }
         }
@@ -561,19 +590,25 @@ final class ConnectionManager: ObservableObject {
         }
     }
 
+    private func forwardTerminalEvents(from session: SessionContext) {
+        let events = session.terminalEvents
+        Task { [weak session] in
+            for await event in events {
+                guard let engine = session?.engine else { continue }
+                switch event {
+                case .input(let data):
+                    await engine.sendInput(data)
+                case .resize(let size):
+                    await engine.updateTerminalSize(cols: size.cols, rows: size.rows)
+                }
+            }
+        }
+    }
+
     private func attachController(_ controller: TerminalSessionController, hostId: UUID) {
-        controller.onInput = { [weak self] data in
-            Task {
-                guard let self else { return }
-                await self.sessions[hostId]?.engine?.sendInput(data)
-            }
-        }
-        controller.onSizeChange = { [weak self] size in
-            Task {
-                guard let self else { return }
-                await self.sessions[hostId]?.engine?.updateTerminalSize(cols: size.cols, rows: size.rows)
-            }
-        }
+        let sink = sessions[hostId]?.terminalEventSink
+        controller.onInput = { sink?.yield(.input($0)) }
+        controller.onSizeChange = { sink?.yield(.resize($0)) }
         let engine = sessions[hostId]?.engine
         controller.attachPredictionNetworkProvider(engine as? PredictionNetworkSnapshotProviding)
         if let notifier = engine as? PredictionEchoAckNotifying {
@@ -599,14 +634,14 @@ final class ConnectionManager: ObservableObject {
         case .connected:
             setState(.connected, hostId: hostId)
             setFailure(nil, hostId: hostId)
-            sessions[hostId]?.reconnectBackoff.recordSuccess()
+            sessions[hostId]?.connectedAt = Date()
             sessions[hostId]?.reconnectOnLifecycle = true
             resumeConnectWaiter(hostId: hostId, connected: true)
             Task { @MainActor [weak self] in
                 await self?.recordLastConnected(hostId: hostId)
             }
         case .disconnected:
-            sessions[hostId]?.reconnectBackoff.recordFailure()
+            recordSessionEnd(hostId: hostId)
             let mappedFailure = ConnectionErrorMapper.map(
                 error: ConnectionFailureReason.disconnected,
                 host: sessions[hostId]?.host,
@@ -615,7 +650,7 @@ final class ConnectionManager: ObservableObject {
             setState(.failed(message: mappedFailure.title), hostId: hostId)
             setFailure(mappedFailure, hostId: hostId)
             sessions[hostId]?.autoReconnectAllowed = mappedFailure.allowsRetry
-            sessions[hostId]?.reconnectOnLifecycle = false
+            sessions[hostId]?.reconnectOnLifecycle = mappedFailure.allowsRetry
 #if DEBUG
             logFailure(title: mappedFailure.title, errorDescription: mappedFailure.message ?? "Disconnected")
 #endif
@@ -624,7 +659,7 @@ final class ConnectionManager: ObservableObject {
                 requestReconnect(hostId: hostId, reason: .engineDisconnected)
             }
         case .failed(let error):
-            sessions[hostId]?.reconnectBackoff.recordFailure()
+            recordSessionEnd(hostId: hostId)
             let mappedFailure = ConnectionErrorMapper.map(
                 error: error,
                 host: sessions[hostId]?.host,
@@ -633,7 +668,7 @@ final class ConnectionManager: ObservableObject {
             setState(.failed(message: mappedFailure.title), hostId: hostId)
             setFailure(mappedFailure, hostId: hostId)
             sessions[hostId]?.autoReconnectAllowed = mappedFailure.allowsRetry
-            sessions[hostId]?.reconnectOnLifecycle = false
+            sessions[hostId]?.reconnectOnLifecycle = mappedFailure.allowsRetry
 #if DEBUG
             logFailure(title: mappedFailure.title, errorDescription: mappedFailure.message ?? error.localizedDescription)
 #endif
@@ -642,6 +677,17 @@ final class ConnectionManager: ObservableObject {
                 requestReconnect(hostId: hostId, reason: .engineDisconnected)
             }
         }
+    }
+
+    /// Only a session that lasted resets the backoff. Otherwise a remote shell that exits at once would make the app
+    /// log in over SSH again about every second.
+    private func recordSessionEnd(hostId: UUID) {
+        guard let session = sessions[hostId] else { return }
+        if let connectedAt = session.connectedAt, Date().timeIntervalSince(connectedAt) > reconnectBackoffPolicy.maxDelay {
+            session.reconnectBackoff.recordSuccess()
+        }
+        session.connectedAt = nil
+        session.reconnectBackoff.recordFailure()
     }
 
     private func resumeConnectWaiter(hostId: UUID, connected: Bool) {
@@ -695,10 +741,12 @@ final class ConnectionManager: ObservableObject {
 
     private func recordLastConnected(hostId: UUID) async {
         guard var host = sessions[hostId]?.host else { return }
-        host.lastConnectedAt = Date()
+        let connectedAt = Date()
+        host.lastConnectedAt = connectedAt
         sessions[hostId]?.host = host
         do {
-            try await hostRepository.upsert(host)
+            // The session's copy may predate an edit in the host list, so change only this field.
+            try await hostRepository.update(id: hostId) { $0.lastConnectedAt = connectedAt }
         } catch {
             return
         }
@@ -714,13 +762,14 @@ final class ConnectionManager: ObservableObject {
 
     private func stopEngine(hostId: UUID) async {
         guard let engine = sessions[hostId]?.engine else { return }
-        engine.onOutput = nil
+        // `onOutput` stays attached: output that arrives before the engine has stopped must still be shown.
         engine.onRemoteResize = nil
         engine.onStateChange = nil
 #if DEBUG
         logEngineDetached()
 #endif
         sessions[hostId]?.engine = nil
+        sessions[hostId]?.resumableEngine = engine
         await engine.stop()
     }
 
@@ -729,14 +778,22 @@ final class ConnectionManager: ObservableObject {
         for hostId in hostIds {
             let stateAtBackground = state(for: hostId)
             let hasResumableSession = sessions[hostId]?.lastConnectInfo != nil
-            let shouldMarkDisconnected = stateAtBackground == .connected || hasResumableSession
+            // Leaving mid-connect is normal: people switch apps to copy a passphrase or check a fingerprint.
+            let wasActive = stateAtBackground.isActive
+            let shouldMarkDisconnected = wasActive || hasResumableSession
 
-            sessions[hostId]?.reconnectOnLifecycle = stateAtBackground == .connected
+            if wasActive {
+                sessions[hostId]?.reconnectOnLifecycle = true
+            }
             cancelConnectTask(hostId: hostId)
             await stopEngine(hostId: hostId)
             setState(shouldMarkDisconnected ? .disconnected : .idle, hostId: hostId)
             setFailure(nil, hostId: hostId)
             sessions[hostId]?.reconnectBackoff.recordSuccess()
+        }
+        if appLifecycleService.state == .foreground {
+            // The app came back while engines were stopping, so that foreground event found nothing to reconnect.
+            requestReconnect(reason: .foreground)
         }
     }
 

@@ -53,6 +53,19 @@ final class TerminalGridSizerTests: XCTestCase {
         checkGrid()
     }
 
+    /// Outside a window the keyboard layout guide has no position, as after returning from the background.
+    @MainActor
+    func testTerminalFillsItsContainerWithoutAKeyboardGuide() {
+        let view = StableTerminalView(
+            frame: .zero,
+            font: UIFont.monospacedSystemFont(ofSize: 14, weight: .regular)
+        )
+        let container = TerminalViewportContainerUIKitView(frame: CGRect(x: 0, y: 0, width: 402, height: 374))
+        container.attach(terminalView: view)
+        container.layoutIfNeeded()
+        XCTAssertEqual(view.frame, container.bounds)
+    }
+
     func testGridSizeFloorsToWholeCellsAndMinimum2x2() {
         // Use a font with stable metrics; we don't assert exact numbers from CoreText,
         // only the flooring/minimum behavior.

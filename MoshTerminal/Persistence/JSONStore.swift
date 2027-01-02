@@ -216,6 +216,13 @@ actor HostRepository {
         }
     }
 
+    func update(id: UUID, _ change: @escaping @Sendable (inout HostProfile) -> Void) async throws {
+        try await store.update { state in
+            guard let index = state.hosts.firstIndex(where: { $0.id == id }) else { return }
+            change(&state.hosts[index])
+        }
+    }
+
     func delete(id: UUID) async throws {
         try await store.update { state in
             state.hosts.removeAll { $0.id == id }

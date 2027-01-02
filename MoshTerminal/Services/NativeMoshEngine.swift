@@ -6,7 +6,6 @@ private actor NativeMoshEngineState {
         case idle
         case starting
         case connected
-        case stopping
     }
 
     private var state: State = .idle
@@ -21,12 +20,6 @@ private actor NativeMoshEngineState {
         if state == .starting {
             state = .connected
         }
-    }
-
-    func beginStop() -> Bool {
-        guard state != .idle else { return false }
-        state = .stopping
-        return true
     }
 
     func markIdle() {
@@ -103,7 +96,7 @@ final class NativeMoshEngine: MoshEngine, MoshEngineDebugProviding, PredictionNe
     }
 
     func stop() async {
-        guard await state.beginStop() else { return }
+        // Not gated on `state`, which lags behind the runtime's own events.
         await runtime.stop()
         await state.markIdle()
         onStateChange?(.idle)

@@ -103,6 +103,11 @@ final class MockHostRepository: HostRepositoryProtocol {
         hosts.removeAll { $0.id == id }
     }
 
+    func update(id: UUID, _ change: @escaping @Sendable (inout HostProfile) -> Void) async throws {
+        guard let index = hosts.firstIndex(where: { $0.id == id }) else { return }
+        change(&hosts[index])
+    }
+
     func upsert(_ host: HostProfile) async throws {
         upsertCalls.append(host)
         if let index = hosts.firstIndex(where: { $0.id == host.id }) {

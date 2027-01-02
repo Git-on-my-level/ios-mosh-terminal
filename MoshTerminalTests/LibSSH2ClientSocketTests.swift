@@ -44,7 +44,7 @@ final class LibSSH2ClientSocketTests: XCTestCase {
         }
 
         func strerror(_ errnum: Int32) -> UnsafePointer<Int8>? {
-            Darwin.strerror(errnum)
+            UnsafePointer(Darwin.strerror(errnum))
         }
     }
 
@@ -84,6 +84,66 @@ final class LibSSH2ClientSocketTests: XCTestCase {
         XCTAssertThrowsError(try client.openSocket(resolvedAddresses: [address], deadline: deadline)) { error in
             XCTAssertEqual(error as? SSHClientError, .connectionFailed(message: "Connection timed out."))
         }
+    }
+
+    func testAnAttemptCancelledBeforeItConnectsNeverOpensASocket() async {
+        let fake = FakeSocketSystemCalls()
+        var openedSockets = 0
+        fake.socketHandler = { _, _, _ in
+            openedSockets += 1
+            return -1
+        }
+        let client = LibSSH2Client(systemCalls: fake)
+        let attempt = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await client.cancel()
+            try await client.connect(host: "127.0.0.1", port: 22, username: "u", privateKey: Data("k".utf8), passphrase: nil)
+        }
+        _ = await attempt.result
+        XCTAssertEqual(openedSockets, 0)
+    }
+
+    func testUnreachableFirstAddressLeavesTimeForTheNext() throws {
+        let fake = FakeSocketSystemCalls()
+        var nextSocket: Int32 = 40
+        fake.socketHandler = { _, _, _ in
+            nextSocket += 1
+            return nextSocket
+        }
+        fake.connectHandler = { socket, _, _ in
+            fake.currentErrno = EINPROGRESS
+            return socket == 41 ? -1 : 0
+        }
+        fake.pollHandler = { _, _, timeout in
+            usleep(UInt32(timeout) * 1000)
+            return 0
+        }
+
+        let client = LibSSH2Client(systemCalls: fake)
+        let address = makeLoopbackAddress(port: 22)
+        let socket = try client.openSocket(
+            resolvedAddresses: [address, address],
+            deadline: .now().advanced(by: .seconds(1))
+        )
+        XCTAssertEqual(socket, 42)
+    }
+
+    func testExitStatusIsReadAfterTheChannelCloses() {
+        var isClosed = false
+        let functions = LibSSH2Client.ExitStatusFunctions(
+            close: { _ in
+                isClosed = true
+                return 0
+            },
+            exitStatus: { _ in isClosed ? 127 : 0 }
+        )
+        let channel = OpaquePointer(bitPattern: 0x1)!
+        XCTAssertEqual(LibSSH2Client.closeAndReadExitStatus(channel: channel, functions: functions), 127)
+    }
+
+    func testInvalidUTF8InABannerKeepsTheConnectLine() {
+        let output = Data([0xE9, 0x0A]) + Data("MOSH CONNECT 60001 key\n".utf8)
+        XCTAssertTrue(LibSSH2Client.decodeOutput(output).hasSuffix("\nMOSH CONNECT 60001 key\n"))
     }
 
     func testCancelDuringConnectThrowsCancelled() {

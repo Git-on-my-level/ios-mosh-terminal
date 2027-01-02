@@ -93,6 +93,7 @@ final class ConnectionManagerTests: XCTestCase {
             TestMoshEngine(behavior: .autoConnect)
         ])
         let hostRepository = TestHostRepository()
+        hostRepository.stored = host
         let manager = makeManager(
             bootstrapper: bootstrapper,
             engineFactory: engineFactory,
@@ -199,8 +200,7 @@ final class ConnectionManagerTests: XCTestCase {
         let connectInfoB = makeBootstrapResult(connectInfo: makeConnectInfo(port: 60002))
         let bootstrapper = TestBootstrapper(results: [.success(connectInfoA), .success(connectInfoB)])
         let engines: [TestMoshEngine] = [
-            TestMoshEngine(behavior: .autoConnect),
-            TestMoshEngine(behavior: .neverConnect),
+            TestMoshEngine(behavior: .autoConnect, resumes: false),
             TestMoshEngine(behavior: .autoConnect)
         ]
         let engineFactory = TestEngineFactory(engines: engines)
@@ -229,7 +229,9 @@ final class ConnectionManagerTests: XCTestCase {
         }
 
         XCTAssertEqual(bootstrapper.callCount, 2)
-        XCTAssertEqual(engineFactory.createdEngines.count, 3)
+        XCTAssertEqual(engineFactory.createdEngines.count, 2)
+        XCTAssertEqual(engines[0].startCalls, 2)
+        XCTAssertNil(manager.failure)
     }
 
     func testDisconnectDoesNotTriggerReconnectOrFailure() async {
@@ -314,7 +316,7 @@ final class ConnectionManagerTests: XCTestCase {
         try? await Task.sleep(nanoseconds: 50_000_000)
 
         XCTAssertEqual(bootstrapper.callCount, 1)
-        XCTAssertEqual(engineFactory.createdEngines.count, 2)
+        XCTAssertEqual(engineFactory.createdEngines.count, 1)
         XCTAssertEqual(manager.state(for: hostB.id), .idle)
         XCTAssertNil(manager.failure(for: hostB.id))
     }
@@ -363,8 +365,158 @@ final class ConnectionManagerTests: XCTestCase {
             return false
         }
 
-        XCTAssertEqual(engineFactory.createdEngines.count, 2)
+        // The same engine resumes, because it owns the session's transport state.
+        XCTAssertEqual(engineFactory.createdEngines.count, 1)
+        XCTAssertEqual(engines[0].startCalls, 2)
         XCTAssertEqual(bootstrapper.callCount, 1)
+    }
+
+    func testDroppedSessionReconnectsWhenTheNetworkReturns() async {
+        let host = makeHost()
+        let bootstrapper = TestBootstrapper(results: [.success(makeBootstrapResult(connectInfo: makeConnectInfo()))])
+        let engine = TestMoshEngine(behavior: .autoConnect)
+        let network = TestNetworkPathService(status: .satisfied)
+        let manager = makeManager(
+            bootstrapper: bootstrapper,
+            engineFactory: TestEngineFactory(engines: [engine]),
+            network: network
+        )
+        manager.connect(host: host, controller: TerminalSessionController(), hostKeyPrompter: SSHHostKeyPrompt { _ in true })
+        await awaitState(manager) { $0 == .connected }
+
+        network.setStatus(.unsatisfied)
+        engine.emit(.failed(.udpUnreachable))
+        await awaitState(manager) { if case .failed = $0 { return true } else { return false } }
+        XCTAssertEqual(engine.startCalls, 1)
+
+        network.setStatus(.satisfied)
+        await awaitState(manager, matches: { $0 == .connected }, timeout: 5)
+        XCTAssertEqual(engine.startCalls, 2)
+    }
+
+    func testLeavingTheAppMidConnectRestartsTheAttemptOnReturn() async {
+        let host = makeHost()
+        let bootstrapper = TestBootstrapper(results: [])
+        let lifecycle = TestAppLifecycleService()
+        let manager = makeManager(
+            bootstrapper: bootstrapper,
+            engineFactory: TestEngineFactory(engines: [TestMoshEngine(behavior: .autoConnect)]),
+            lifecycle: lifecycle
+        )
+        manager.connect(host: host, controller: TerminalSessionController(), hostKeyPrompter: SSHHostKeyPrompt { _ in true })
+        await waitUntil(bootstrapper.isWaiting)
+
+        lifecycle.send(.background)
+        await awaitState(manager) { $0 == .disconnected }
+        bootstrapper.resume(with: .failure(SSHClientError.cancelled))
+        bootstrapper.results = [.success(makeBootstrapResult(connectInfo: makeConnectInfo()))]
+        lifecycle.send(.foreground)
+
+        await awaitState(manager, matches: { $0 == .connected }, timeout: 5)
+    }
+
+    func testReturningBeforeBackgroundCleanupFinishesStillReconnects() async {
+        let host = makeHost()
+        let bootstrapper = TestBootstrapper(results: [.success(makeBootstrapResult(connectInfo: makeConnectInfo()))])
+        let engine = TestMoshEngine(behavior: .autoConnect)
+        engine.stopDelayNanoseconds = 100_000_000
+        let lifecycle = TestAppLifecycleService()
+        let manager = makeManager(
+            bootstrapper: bootstrapper,
+            engineFactory: TestEngineFactory(engines: [engine]),
+            lifecycle: lifecycle
+        )
+        manager.connect(host: host, controller: TerminalSessionController(), hostKeyPrompter: SSHHostKeyPrompt { _ in true })
+        await awaitState(manager) { $0 == .connected }
+
+        lifecycle.send(.background)
+        await waitUntil(engine.stopCalls == 1)
+        lifecycle.send(.foreground)
+
+        await waitUntil(engine.startCalls == 2, timeout: 5)
+        await awaitState(manager) { $0 == .connected }
+    }
+
+    func testOutputReceivedWhileTheEngineStopsIsNotLost() async {
+        let engine = TestMoshEngine(behavior: .autoConnect)
+        let lifecycle = TestAppLifecycleService()
+        let manager = makeManager(
+            bootstrapper: TestBootstrapper(results: [.success(makeBootstrapResult(connectInfo: makeConnectInfo()))]),
+            engineFactory: TestEngineFactory(engines: [engine]),
+            lifecycle: lifecycle
+        )
+        let controller = TerminalSessionController()
+        manager.connect(host: makeHost(), controller: controller, hostKeyPrompter: SSHHostKeyPrompt { _ in true })
+        await awaitState(manager) { $0 == .connected }
+
+        // The transport has already acked this output, so the server won't send it again after a resume.
+        engine.stopDelayNanoseconds = 50_000_000
+        lifecycle.send(.background)
+        await waitUntil(engine.stopCalls == 1)
+        engine.onOutput?(Data("\u{1B}[?2004h".utf8))
+        await awaitState(manager) { $0 == .disconnected }
+        lifecycle.send(.foreground)
+        await awaitState(manager) { $0 == .connected }
+
+        XCTAssertTrue(controller.isBracketedPasteEnabled)
+    }
+
+    func testSessionsThatEndAtOnceReconnectMoreAndMoreSlowly() async {
+        let engine = TestMoshEngine(behavior: .autoConnect)
+        let delays = DelayLog()
+        let manager = makeManager(
+            bootstrapper: TestBootstrapper(results: [.success(makeBootstrapResult(connectInfo: makeConnectInfo()))]),
+            engineFactory: TestEngineFactory(engines: [engine]),
+            sleep: { delays.append($0) }
+        )
+        manager.connect(host: makeHost(), controller: TerminalSessionController(), hostKeyPrompter: SSHHostKeyPrompt { _ in true })
+        for attempt in 1...4 {
+            await waitUntil(engine.startCalls == attempt && manager.state == .connected )
+            try? await Task.sleep(nanoseconds: 20_000_000)
+            engine.emit(.disconnected)
+        }
+        await waitUntil(engine.startCalls == 5)
+
+        XCTAssertEqual(delays.values.count, 4)
+        XCTAssertGreaterThan(delays.values.last ?? 0, 2_000_000_000)
+    }
+
+    func testKeystrokesReachTheEngineInOrder() async {
+        let engine = TestMoshEngine(behavior: .autoConnect)
+        let manager = makeManager(
+            bootstrapper: TestBootstrapper(results: [.success(makeBootstrapResult(connectInfo: makeConnectInfo()))]),
+            engineFactory: TestEngineFactory(engines: [engine])
+        )
+        let controller = TerminalSessionController()
+        manager.connect(host: makeHost(), controller: controller, hostKeyPrompter: SSHHostKeyPrompt { _ in true })
+        await awaitState(manager) { $0 == .connected }
+
+        engine.firstInputDelayNanoseconds = 50_000_000
+        let keys = (0..<20).map { Data([UInt8($0)]) }
+        keys.forEach { controller.onInput?($0) }
+
+        await waitUntil(engine.inputs.count == keys.count, timeout: 5)
+        XCTAssertEqual(engine.inputs, keys)
+    }
+
+    func testReconnectKeepsEditsMadeInTheHostList() async {
+        let host = makeHost()
+        let hostRepository = TestHostRepository()
+        let manager = makeManager(
+            bootstrapper: TestBootstrapper(results: [.success(makeBootstrapResult(connectInfo: makeConnectInfo()))]),
+            engineFactory: TestEngineFactory(engines: [TestMoshEngine(behavior: .autoConnect)]),
+            hostRepository: hostRepository
+        )
+        // The session below still holds `host` as it was before this edit.
+        var edited = host
+        edited.hostname = "new.example.com"
+        hostRepository.stored = edited
+
+        manager.connect(host: host, controller: TerminalSessionController(), hostKeyPrompter: SSHHostKeyPrompt { _ in true })
+        await waitUntil(!hostRepository.upsertedHosts.isEmpty)
+
+        XCTAssertEqual(hostRepository.upsertedHosts.last?.hostname, "new.example.com")
+        XCTAssertNotNil(hostRepository.upsertedHosts.last?.lastConnectedAt)
     }
 
     func testConnectUpdatesLastConnectedAt() async {
@@ -372,6 +524,7 @@ final class ConnectionManagerTests: XCTestCase {
         let bootstrapper = TestBootstrapper(results: [.success(makeBootstrapResult(connectInfo: makeConnectInfo()))])
         let engineFactory = TestEngineFactory(engines: [TestMoshEngine(behavior: .autoConnect)])
         let hostRepository = TestHostRepository()
+        hostRepository.stored = host
         let manager = makeManager(
             bootstrapper: bootstrapper,
             engineFactory: engineFactory,
@@ -566,7 +719,8 @@ final class ConnectionManagerTests: XCTestCase {
         lifecycle: TestAppLifecycleService = TestAppLifecycleService(),
         network: TestNetworkPathService = TestNetworkPathService(status: .satisfied),
         connectionTimeoutNanoseconds: UInt64 = 200_000_000,
-        hostRepository: TestHostRepository = TestHostRepository()
+        hostRepository: TestHostRepository = TestHostRepository(),
+        sleep: @escaping @Sendable (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }
     ) -> ConnectionManager {
         ConnectionManager(
             keyStore: TestKeyStore(),
@@ -575,7 +729,8 @@ final class ConnectionManagerTests: XCTestCase {
             moshEngineFactory: { engineFactory.make() },
             appLifecycleService: lifecycle,
             networkPathService: network,
-            connectionTimeoutNanoseconds: connectionTimeoutNanoseconds
+            connectionTimeoutNanoseconds: connectionTimeoutNanoseconds,
+            sleep: sleep
         )
     }
 
@@ -655,6 +810,19 @@ final class ConnectionManagerTests: XCTestCase {
     }
 }
 
+private final class DelayLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [UInt64] = []
+
+    var values: [UInt64] {
+        lock.withLock { stored }
+    }
+
+    func append(_ value: UInt64) {
+        lock.withLock { stored.append(value) }
+    }
+}
+
 private final class TestAppLifecycleService: AppLifecycleProviding {
     var state: AppLifecycleService.State = .foreground
     private let subject = PassthroughSubject<AppLifecycleService.Event, Never>()
@@ -717,6 +885,14 @@ private struct TestKeyStore: PrivateKeyStoring {
 
 private final class TestHostRepository: HostPersisting {
     private(set) var upsertedHosts: [HostProfile] = []
+    var stored: HostProfile?
+
+    func update(id: UUID, _ change: @escaping @Sendable (inout HostProfile) -> Void) async throws {
+        guard var host = stored, host.id == id else { return }
+        change(&host)
+        stored = host
+        upsertedHosts.append(host)
+    }
 
     func upsert(_ host: HostProfile) async throws {
         upsertedHosts.append(host)
@@ -792,9 +968,21 @@ private final class TestMoshEngine: MoshEngine, @unchecked Sendable {
 
     let behavior: Behavior
     let stopState: MoshEngineState
+    private let resumes: Bool
     private(set) var startCalls = 0
+    private(set) var stopCalls = 0
+    private let lock = NSLock()
+    private var recordedInputs: [Data] = []
+    private var inputCalls = 0
+    var firstInputDelayNanoseconds: UInt64 = 0
+    var stopDelayNanoseconds: UInt64 = 0
 
-    init(behavior: Behavior, stopState: MoshEngineState = .idle) {
+    var inputs: [Data] {
+        lock.withLock { recordedInputs }
+    }
+
+    init(behavior: Behavior, stopState: MoshEngineState = .idle, resumes: Bool = true) {
+        self.resumes = resumes
         self.behavior = behavior
         self.stopState = stopState
     }
@@ -802,6 +990,7 @@ private final class TestMoshEngine: MoshEngine, @unchecked Sendable {
     func start(connectInfo: MoshConnectInfo, initialTerminalSize: TerminalSize) async throws {
         startCalls += 1
         emit(.starting)
+        if startCalls > 1, !resumes { return }
         switch behavior {
         case .autoConnect:
             emit(.connected)
@@ -812,10 +1001,23 @@ private final class TestMoshEngine: MoshEngine, @unchecked Sendable {
         }
     }
 
-    func sendInput(_ bytes: Data) async {}
+    func sendInput(_ bytes: Data) async {
+        let isFirst = lock.withLock {
+            inputCalls += 1
+            return inputCalls == 1
+        }
+        if isFirst, firstInputDelayNanoseconds > 0 {
+            try? await Task.sleep(nanoseconds: firstInputDelayNanoseconds)
+        }
+        lock.withLock { recordedInputs.append(bytes) }
+    }
     func updateTerminalSize(cols: Int, rows: Int) async {}
 
     func stop() async {
+        stopCalls += 1
+        if stopDelayNanoseconds > 0 {
+            try? await Task.sleep(nanoseconds: stopDelayNanoseconds)
+        }
         emit(stopState)
     }
 

@@ -90,6 +90,12 @@ protocol SSHHostKeyVerifying: Sendable {
     func verify(hostname: String, port: Int, fingerprint: String) async throws
 }
 
+extension SSHClient {
+    func execute(command: String) async throws -> SSHCommandResult {
+        try await execute(command: command, timeout: 15)
+    }
+}
+
 typealias SSHClientFactory = @Sendable (SSHHostKeyPrompting) -> SSHClient
 
 protocol SSHClient: Sendable {
@@ -103,7 +109,8 @@ protocol SSHClient: Sendable {
 
     func fetchHostKeyFingerprint() async throws -> String
 
-    func execute(command: String) async throws -> SSHCommandResult
+    /// `timeout` bounds how long the remote may stay silent on a stream, not the whole command.
+    func execute(command: String, timeout: TimeInterval) async throws -> SSHCommandResult
 
     func disconnect() async
 

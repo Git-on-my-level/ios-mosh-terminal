@@ -75,6 +75,7 @@ final class LibSSH2Client: SSHClient, @unchecked Sendable {
     private static let channelWindowDefault: UInt32 = 2 * 1024 * 1024
     private static let channelPacketDefault: UInt32 = 32768
     private static let connectTimeoutSeconds: TimeInterval = 15
+    private static let sessionTimeoutMilliseconds = 15_000
     private let queue = DispatchQueue(label: "com.moshterminal.ssh")
     private let hostKeyVerifier: SSHHostKeyVerifying?
     private let systemCalls: SocketSystemCalls
@@ -102,6 +103,8 @@ final class LibSSH2Client: SSHClient, @unchecked Sendable {
         passphrase: String?
     ) async throws {
         resetCancellationState()
+        // `cancel()` may have run before the reset above cleared its request.
+        try Task.checkCancellation()
         let fingerprint = try await run {
             if self.session != nil {
                 throw SSHClientError.alreadyConnected
@@ -116,7 +119,7 @@ final class LibSSH2Client: SSHClient, @unchecked Sendable {
             }
             self.session = session
             libssh2_session_set_blocking(session, 1)
-            libssh2_session_set_timeout(session, 15000)
+            libssh2_session_set_timeout(session, Self.sessionTimeoutMilliseconds)
 
             let handshake = libssh2_session_handshake(session, socketFD)
             guard handshake == 0 else {
@@ -132,6 +135,7 @@ final class LibSSH2Client: SSHClient, @unchecked Sendable {
 
         if let verifier = hostKeyVerifier {
             do {
+                try checkCancellation()
                 try await verifier.verify(hostname: host, port: port, fingerprint: fingerprint)
             } catch {
                 await disconnect()
@@ -169,7 +173,7 @@ final class LibSSH2Client: SSHClient, @unchecked Sendable {
         }
     }
 
-    func execute(command: String) async throws -> SSHCommandResult {
+    func execute(command: String, timeout: TimeInterval) async throws -> SSHCommandResult {
         try await run {
             guard let session = self.session else {
                 throw SSHClientError.notConnected
@@ -186,10 +190,9 @@ final class LibSSH2Client: SSHClient, @unchecked Sendable {
             ) else {
                 throw SSHClientError.connectionFailed(message: "Unable to open SSH channel.")
             }
-            defer {
-                libssh2_channel_close(channel)
-                libssh2_channel_free(channel)
-            }
+            defer { libssh2_channel_free(channel) }
+            libssh2_session_set_timeout(session, Int(timeout * 1000))
+            defer { libssh2_session_set_timeout(session, Self.sessionTimeoutMilliseconds) }
 
             let execResult = command.withCString { commandCString in
                 libssh2_channel_process_startup(
@@ -205,11 +208,11 @@ final class LibSSH2Client: SSHClient, @unchecked Sendable {
             }
 
             let (stdoutData, stderrData) = try Self.readChannelOutput(channel: channel)
-            let exitStatus = libssh2_channel_get_exit_status(channel)
-
-            let stdout = String(data: stdoutData, encoding: .utf8) ?? ""
-            let stderr = String(data: stderrData, encoding: .utf8) ?? ""
-            return SSHCommandResult(stdout: stdout, stderr: stderr, exitStatus: Int32(exitStatus))
+            return SSHCommandResult(
+                stdout: Self.decodeOutput(stdoutData),
+                stderr: Self.decodeOutput(stderrData),
+                exitStatus: Self.closeAndReadExitStatus(channel: channel)
+            )
         }
     }
 
@@ -346,6 +349,28 @@ final class LibSSH2Client: SSHClient, @unchecked Sendable {
         return memoryResult
     }
 
+    struct ExitStatusFunctions {
+        let close: (OpaquePointer) -> Int32
+        let exitStatus: (OpaquePointer) -> Int32
+
+        static let live = ExitStatusFunctions(
+            close: { libssh2_channel_close($0) },
+            exitStatus: { libssh2_channel_get_exit_status($0) }
+        )
+    }
+
+    /// The server may send the exit status after EOF, and libssh2 reports 0 until it arrives. Closing waits for
+    /// the server's own close, which always follows the status.
+    static func closeAndReadExitStatus(channel: OpaquePointer, functions: ExitStatusFunctions = .live) -> Int32 {
+        _ = functions.close(channel)
+        return functions.exitStatus(channel)
+    }
+
+    /// Lenient, because one stray byte in a login banner must not discard the `MOSH CONNECT` line.
+    static func decodeOutput(_ data: Data) -> String {
+        String(decoding: data, as: UTF8.self)
+    }
+
     private static func readChannelOutput(channel: OpaquePointer) throws -> (Data, Data) {
         var stdoutData = Data()
         var stderrData = Data()
@@ -403,9 +428,13 @@ final class LibSSH2Client: SSHClient, @unchecked Sendable {
 
     func openSocket(resolvedAddresses: [ResolvedAddress], deadline: DispatchTime) throws -> Int32 {
         var lastError: String?
-        for address in resolvedAddresses {
+        for (index, address) in resolvedAddresses.enumerated() {
             do {
-                if let socketFD = try connectToAddress(address, deadline: deadline) {
+                // Share the time left, so an unreachable IPv6 address can't use up IPv4's turn.
+                let remaining = remainingTimeoutMilliseconds(until: deadline)
+                let share = Int(remaining) / (resolvedAddresses.count - index)
+                let addressDeadline = min(deadline, .now().advanced(by: .milliseconds(share)))
+                if let socketFD = try connectToAddress(address, deadline: addressDeadline) {
                     return socketFD
                 }
             } catch let sshError as SSHClientError {
