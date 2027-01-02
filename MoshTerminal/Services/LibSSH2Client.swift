@@ -103,6 +103,8 @@ final class LibSSH2Client: SSHClient, @unchecked Sendable {
         passphrase: String?
     ) async throws {
         resetCancellationState()
+        // `cancel()` may have run before the reset above cleared its request.
+        try Task.checkCancellation()
         let fingerprint = try await run {
             if self.session != nil {
                 throw SSHClientError.alreadyConnected

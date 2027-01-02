@@ -70,6 +70,7 @@ final class ConnectionManager: ObservableObject {
 
         var reconnectBackoff: ReconnectBackoffState
         var autoReconnectAllowed = true
+        var connectedAt: Date?
 
         /// Everything the terminal sends, drained by one task so keystrokes stay in order.
         let terminalEvents: AsyncStream<TerminalEvent>
@@ -561,7 +562,9 @@ final class ConnectionManager: ObservableObject {
         engine.onOutput = { [weak self, weak controller, weak engine] data in
             Task { @MainActor in
                 guard let self, let controller, let engine else { return }
-                guard self.sessions[hostId]?.engine === engine else { return }
+                // A stopped engine's last output is already acked, so a resumed session never gets it again.
+                guard let session = self.sessions[hostId],
+                      session.engine === engine || session.resumableEngine === engine else { return }
                 controller.feedOutput(data)
             }
         }
@@ -631,14 +634,14 @@ final class ConnectionManager: ObservableObject {
         case .connected:
             setState(.connected, hostId: hostId)
             setFailure(nil, hostId: hostId)
-            sessions[hostId]?.reconnectBackoff.recordSuccess()
+            sessions[hostId]?.connectedAt = Date()
             sessions[hostId]?.reconnectOnLifecycle = true
             resumeConnectWaiter(hostId: hostId, connected: true)
             Task { @MainActor [weak self] in
                 await self?.recordLastConnected(hostId: hostId)
             }
         case .disconnected:
-            sessions[hostId]?.reconnectBackoff.recordFailure()
+            recordSessionEnd(hostId: hostId)
             let mappedFailure = ConnectionErrorMapper.map(
                 error: ConnectionFailureReason.disconnected,
                 host: sessions[hostId]?.host,
@@ -656,7 +659,7 @@ final class ConnectionManager: ObservableObject {
                 requestReconnect(hostId: hostId, reason: .engineDisconnected)
             }
         case .failed(let error):
-            sessions[hostId]?.reconnectBackoff.recordFailure()
+            recordSessionEnd(hostId: hostId)
             let mappedFailure = ConnectionErrorMapper.map(
                 error: error,
                 host: sessions[hostId]?.host,
@@ -674,6 +677,17 @@ final class ConnectionManager: ObservableObject {
                 requestReconnect(hostId: hostId, reason: .engineDisconnected)
             }
         }
+    }
+
+    /// Only a session that lasted resets the backoff. Otherwise a remote shell that exits at once would make the app
+    /// log in over SSH again about every second.
+    private func recordSessionEnd(hostId: UUID) {
+        guard let session = sessions[hostId] else { return }
+        if let connectedAt = session.connectedAt, Date().timeIntervalSince(connectedAt) > reconnectBackoffPolicy.maxDelay {
+            session.reconnectBackoff.recordSuccess()
+        }
+        session.connectedAt = nil
+        session.reconnectBackoff.recordFailure()
     }
 
     private func resumeConnectWaiter(hostId: UUID, connected: Bool) {
@@ -748,7 +762,7 @@ final class ConnectionManager: ObservableObject {
 
     private func stopEngine(hostId: UUID) async {
         guard let engine = sessions[hostId]?.engine else { return }
-        engine.onOutput = nil
+        // `onOutput` stays attached: output that arrives before the engine has stopped must still be shown.
         engine.onRemoteResize = nil
         engine.onStateChange = nil
 #if DEBUG
