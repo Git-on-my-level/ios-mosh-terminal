@@ -66,6 +66,33 @@ final class TerminalGridSizerTests: XCTestCase {
         XCTAssertEqual(view.frame, container.bounds)
     }
 
+    /// As when the keyboard returns with the app: a bottom safe area must not lift the keys out of their row.
+    @MainActor
+    func testKeyRowIgnoresBottomSafeArea() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        let controller = UIViewController()
+        controller.additionalSafeAreaInsets.bottom = 34
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { window.isHidden = true }
+
+        let row = TerminalAccessoryHostingView(controller: TerminalSessionController())
+        let height = TerminalAccessoryLayout.accessoryHeight
+        row.frame = CGRect(x: 0, y: window.bounds.height - height, width: window.bounds.width, height: height)
+        controller.view.addSubview(row)
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+
+        func scrollView(in view: UIView) -> UIScrollView? {
+            (view as? UIScrollView) ?? view.subviews.lazy.compactMap(scrollView).first
+        }
+        let keys = try XCTUnwrap(scrollView(in: row))
+        let frame = keys.convert(keys.bounds, to: row)
+        XCTAssertGreaterThanOrEqual(frame.minY, 0)
+        XCTAssertLessThanOrEqual(frame.maxY, height)
+    }
+
     func testGridSizeFloorsToWholeCellsAndMinimum2x2() {
         // Use a font with stable metrics; we don't assert exact numbers from CoreText,
         // only the flooring/minimum behavior.
