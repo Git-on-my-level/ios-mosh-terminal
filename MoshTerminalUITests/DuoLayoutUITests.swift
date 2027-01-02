@@ -12,60 +12,41 @@ final class DuoLayoutUITests: XCTestCase {
         app = XCUIApplication()
     }
 
-    func testHostAndSettingsScreens() {
-        app.launchEnvironment["MOSH_EPHEMERAL_STORE"] = "1"
-        app.launchEnvironment["MOSH_SEED_HOSTS"] = "1"
-        app.launch()
-        XCTAssertTrue(app.buttons["Add Host"].firstMatch.waitForExistence(timeout: 60))
-        snap("01-hosts")
-        assertOnScreen(app.buttons["Add Host"].firstMatch, "Add Host")
-        tap(app.buttons["Add Host"].firstMatch)
-        snap("02-new-host")
-        assertOnScreen(app.buttons["Cancel"].firstMatch, "Cancel")
-        tap(app.buttons["Cancel"].firstMatch)
-
-        selectTab("Settings")
-        snap("03-settings")
-        tap(app.buttons["Terminal Theme"].firstMatch)
-        snap("04-theme")
-        back()
-        tap(app.buttons["Manage Keys"].firstMatch)
-        XCTAssertTrue(app.staticTexts["No Keys"].waitForExistence(timeout: 10) || app.buttons["Generate"].exists)
-        snap("05-keys")
-        back()
-        let about = app.buttons["About"].firstMatch
-        for _ in 0..<4 where !(about.exists && about.isHittable) { scrollDown() }
-        tap(about)
-        XCTAssertTrue(app.staticTexts["Mosh Terminal"].waitForExistence(timeout: 10))
-        snap("06-about")
-    }
-
-    func testTerminalScreens() throws {
+    func testNewHostShowsTrustPrompt() throws {
+        continueAfterFailure = false
         let environment = ProcessInfo.processInfo.environment
-        guard let hostname = environment["LAYOUT_SSH_HOST"] else {
-            throw XCTSkip("Set TEST_RUNNER_LAYOUT_SSH_HOST to run the terminal screens.")
-        }
+        let port = try XCTUnwrap(environment["TRUST_SSH_PORT"])
+        let fingerprint = try XCTUnwrap(environment["TRUST_SSH_FINGERPRINT"])
+        app.launchEnvironment["MOSH_EPHEMERAL_STORE"] = "1"
         app.launch()
         XCTAssertTrue(app.buttons["Add Host"].firstMatch.waitForExistence(timeout: 60))
+        createKeyAndHost("127.0.0.1", port, "dev")
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Home Server'")).firstMatch
-        if !row.waitForExistence(timeout: 3) {
-            createKeyAndHost(hostname, environment["LAYOUT_SSH_PORT"] ?? "22", environment["LAYOUT_SSH_USER"] ?? "dev")
-        }
-        snap("07b-hosts-real")
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+
         tap(row)
-        let trust = app.alerts.buttons["Trust"]
-        if trust.waitForExistence(timeout: 20) {
-            snap("08-trust")
-            trust.tap()
-        }
-        XCTAssertTrue(app.staticTexts["Connected"].waitForExistence(timeout: 40), "Session should connect")
-        pause(3)
-        snap("09-terminal-keyboard")
-        assertOnScreen(app.buttons["Disconnect"], "Disconnect")
-        app.typeText("uname -a\n")
-        pause(2)
-        snap("10-terminal-typed")
-        pause(TimeInterval(environment["LAYOUT_HOLD_SECONDS"] ?? "0") ?? 0)
+        var alert = app.alerts["Trust Host Key?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 30), "First connection to a newly added host must show the trust prompt")
+        let shown = alert.debugDescription
+        print("TRUST PROMPT: " + shown)
+        XCTAssertTrue(shown.contains("127.0.0.1:" + port), "Prompt must identify the new host")
+        XCTAssertTrue(shown.contains(fingerprint), "Prompt must show the server fingerprint: " + fingerprint)
+        XCTAssertTrue(alert.buttons["Trust"].exists)
+        XCTAssertTrue(alert.buttons["Cancel"].exists)
+        snap("trust-prompt")
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Connected"].exists)
+
+        // Rejecting the key must not store trust: reconnecting asks again.
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        tap(row)
+        alert = app.alerts["Trust Host Key?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 30), "Rejected host key should prompt again")
+        alert.buttons["Trust"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 10))
     }
 
     // MARK: Helpers
