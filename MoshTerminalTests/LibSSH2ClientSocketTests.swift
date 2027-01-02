@@ -86,6 +86,23 @@ final class LibSSH2ClientSocketTests: XCTestCase {
         }
     }
 
+    func testAnAttemptCancelledBeforeItConnectsNeverOpensASocket() async {
+        let fake = FakeSocketSystemCalls()
+        var openedSockets = 0
+        fake.socketHandler = { _, _, _ in
+            openedSockets += 1
+            return -1
+        }
+        let client = LibSSH2Client(systemCalls: fake)
+        let attempt = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await client.cancel()
+            try await client.connect(host: "127.0.0.1", port: 22, username: "u", privateKey: Data("k".utf8), passphrase: nil)
+        }
+        _ = await attempt.result
+        XCTAssertEqual(openedSockets, 0)
+    }
+
     func testUnreachableFirstAddressLeavesTimeForTheNext() throws {
         let fake = FakeSocketSystemCalls()
         var nextSocket: Int32 = 40

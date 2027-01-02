@@ -115,6 +115,22 @@ final class TransportSenderTests: XCTestCase {
         XCTAssertLessThanOrEqual(resent.count, 4)
     }
 
+    func testLostInputIsResentWhileOutputKeepsArriving() {
+        let sender = TransportSender()
+        sender.setConnected(true, nowMillis: 0)
+        sender.currentState.append(.keystroke(Data("a".utf8)))
+        var sendTimes: [UInt64] = []
+        // The server never acks the key. Its output makes us send an ack about every 100 ms.
+        for now in stride(from: UInt64(0), through: 1_000, by: 5) {
+            if now % 50 == 0 { sender.setAckNum(now / 50 + 1) }
+            if sender.tick(nowMillis: now).contains(where: { !$0.diff.isEmpty }) {
+                sendTimes.append(now)
+            }
+        }
+        XCTAssertGreaterThanOrEqual(sendTimes.count, 4)
+        XCTAssertLessThanOrEqual(sendTimes.count, 5)
+    }
+
     func testFrequentWakeupsDoNotPostponeQueuedInput() {
         let sender = TransportSender()
         sender.setConnected(true, nowMillis: 0)

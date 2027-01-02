@@ -269,10 +269,11 @@ public final class TransportSender {
     }
 
     private func shouldResend(nowMillis: UInt64, allowStale: Bool = false) -> Bool {
-        guard (allowStale || currentState == lastSentState), !sentStates.isEmpty else {
+        guard allowStale || currentState == lastSentState else {
             return false
         }
-        guard let lastSend = lastSendMillis else {
+        // Not `lastSendMillis`: acks for streaming output update that too, which would postpone this forever.
+        guard let lastSend = sentStates.last?.timestampMillis else {
             return false
         }
         guard let lastActivity = lastActivityMillis else {
@@ -289,10 +290,10 @@ public final class TransportSender {
     }
 
     private func nextResendTime(nowMillis: UInt64, allowStale: Bool = false) -> UInt64? {
-        guard (allowStale || currentState == lastSentState), !sentStates.isEmpty else {
+        guard allowStale || currentState == lastSentState else {
             return nil
         }
-        guard let lastSend = lastSendMillis else {
+        guard let lastSend = sentStates.last?.timestampMillis else {
             return nil
         }
         guard let lastActivity = lastActivityMillis else {

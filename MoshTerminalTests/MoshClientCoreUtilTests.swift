@@ -515,6 +515,24 @@ final class MoshClientCoreUtilTests: XCTestCase {
         XCTAssertEqual(sender.tick(nowMillis: 500).first?.ackNum, 1)
     }
 
+    func testServerCannotRequestAnUnusableTerminalSize() throws {
+        func diff(cols: UInt64, rows: UInt64) -> Data {
+            var size = ProtoWriter()
+            size.writeKey(fieldNumber: 5, wireType: 0)
+            size.writeVarint(cols)
+            size.writeKey(fieldNumber: 6, wireType: 0)
+            size.writeVarint(rows)
+            var instruction = ProtoWriter()
+            instruction.writeKey(fieldNumber: 3, wireType: 2)
+            instruction.writeLengthDelimited(size.data)
+            return encodeHostMessageDiff([instruction.data])
+        }
+        XCTAssertEqual(try HostMessageCodec.decode(data: diff(cols: 80, rows: 24)), [.resize(cols: 80, rows: 24)])
+        for (cols, rows) in [(UInt64(Int32.max), UInt64(24)), (80, UInt64(Int32.max)), (0, 24), (80, 0)] {
+            XCTAssertThrowsError(try HostMessageCodec.decode(data: diff(cols: cols, rows: rows)))
+        }
+    }
+
     func testOversizedProtobufLengthIsRejected() {
         // Field 6, then an unknown field 9, each claiming Int.max bytes after a valid prefix.
         for key in [UInt8(0x32), 0x4A] {

@@ -178,6 +178,9 @@ struct UserMessageCodec {
 }
 
 struct HostMessageCodec {
+    /// The terminal allocates every cell, so a hostile size would exhaust memory.
+    private static let sizeLimits = 1...2_000
+
     static func decode(data: Data) throws -> [HostEvent] {
         var reader = ProtoReader(data: data)
         var events: [HostEvent] = []
@@ -292,6 +295,9 @@ struct HostMessageCodec {
 
         guard let colsValue = cols, let rowsValue = rows else {
             return nil
+        }
+        guard sizeLimits.contains(colsValue), sizeLimits.contains(rowsValue) else {
+            throw ProtoCodecError.valueOverflow
         }
         return .resize(cols: colsValue, rows: rowsValue)
     }
