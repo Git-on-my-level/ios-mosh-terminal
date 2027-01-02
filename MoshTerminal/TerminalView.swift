@@ -611,7 +611,9 @@ final class TerminalViewportContainerUIKitView: UIView {
             terminalView.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
             terminalView.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
             terminalView.topAnchor.constraint(equalTo: topAnchor),
-            terminalView.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor)
+            // SwiftUI already shrinks this container above the keyboard. Don't pin to `keyboardLayoutGuide`: it loses
+            // its position when the app goes to the background and doesn't get it back, leaving the terminal off screen.
+            terminalView.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor)
         ]
         NSLayoutConstraint.activate(installedConstraints)
     }
