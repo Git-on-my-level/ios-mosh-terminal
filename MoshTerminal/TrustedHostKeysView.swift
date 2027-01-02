@@ -134,7 +134,7 @@ private struct TrustedHostKeyRow: View {
     var body: some View {
         let colors = AppTheme.colors(for: colorScheme)
         VStack(alignment: .leading, spacing: 6) {
-            Text("\(key.hostname):\(key.port)")
+            Text("\(key.hostname):\(String(key.port))")
                 .font(AppTheme.typography.headline)
                 .foregroundStyle(colors.primaryText)
             Text(key.fingerprint)
