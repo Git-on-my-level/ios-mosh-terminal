@@ -115,6 +115,21 @@ final class TransportSenderTests: XCTestCase {
         XCTAssertLessThanOrEqual(resent.count, 4)
     }
 
+    func testFrequentWakeupsDoNotPostponeQueuedInput() {
+        let sender = TransportSender()
+        sender.setConnected(true, nowMillis: 0)
+        var sendTimes: [UInt64] = []
+        // Input and inbound packets each wake the send loop, possibly every few milliseconds.
+        for now in stride(from: UInt64(0), through: 200, by: 5) {
+            sender.currentState.append(.keystroke(Data("a".utf8)))
+            _ = sender.waitTime(nowMillis: now)
+            if sender.tick(nowMillis: now).contains(where: { !$0.diff.isEmpty }) {
+                sendTimes.append(now)
+            }
+        }
+        XCTAssertEqual(sendTimes, Array(stride(from: UInt64(0), through: 200, by: 20)))
+    }
+
     func testInstructionsTellTheServerWhichStatesItMayDiscard() {
         let sender = TransportSender()
         sender.setConnected(true, nowMillis: 0)

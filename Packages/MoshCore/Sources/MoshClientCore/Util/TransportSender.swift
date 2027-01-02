@@ -14,7 +14,6 @@ public final class TransportSender {
         static let ackDelayMillis: UInt64 = 100
         static let activeRetryTimeoutMillis: UInt64 = 10_000
         public static let keepaliveIntervalMillis: UInt64 = 5_000
-        static let sendMinDelayMillis: UInt64 = 8
         static let maxSentStates = 32
     }
 
@@ -254,16 +253,8 @@ public final class TransportSender {
 
     private func scheduleIfNeeded(nowMillis: UInt64) {
         if currentState != lastSentState {
-            if let existing = nextSendTimeMillis {
-                if nowMillis < existing {
-                    let proposed = nowMillis + Constants.sendMinDelayMillis
-                    if proposed > existing {
-                        nextSendTimeMillis = proposed
-                    }
-                }
-            } else {
-                nextSendTimeMillis = nowMillis
-            }
+            // Never move a deadline already set: this runs on every wakeup, which could postpone it forever.
+            nextSendTimeMillis = nextSendTimeMillis ?? nowMillis
             lastActivityMillis = nowMillis
         }
 
