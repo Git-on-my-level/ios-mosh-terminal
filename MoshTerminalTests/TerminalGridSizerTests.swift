@@ -14,6 +14,12 @@ final class TerminalGridSizerTests: XCTestCase {
         controller.attach(view: view)
         let container = TerminalViewportContainerUIKitView()
         container.attach(terminalView: view)
+        // Keyboard and safe area guides only resolve inside a window. Keep it larger than every tested
+        // size so the device's own safe area never reaches the container.
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1400, height: 1400))
+        window.addSubview(container)
+        window.isHidden = false
+        defer { window.isHidden = true }
 
         func checkGrid() {
             let cell = view.caretFrame.size

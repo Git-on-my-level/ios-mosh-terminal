@@ -224,31 +224,25 @@ struct TerminalView: View {
                     }
                 }
             }
-            .alert(item: $viewModel.hostKeyPrompt) { prompt in
-                Alert(
-                    title: Text("Trust Host Key?"),
-                    message: Text("\(prompt.hostKey.hostname):\(prompt.hostKey.port)\n\(prompt.hostKey.fingerprint)"),
-                    primaryButton: .default(Text("Trust")) {
-                        viewModel.respondToHostKeyPrompt(shouldTrust: true)
-                    },
-                    secondaryButton: .cancel {
-                        viewModel.respondToHostKeyPrompt(shouldTrust: false)
-                    }
-                )
+            // Keep these on the `isPresented` form: `alert(item:)` is dropped when a view has other alerts.
+            // Both buttons clear the prompt, so the bindings have nothing to set.
+            .alert("Trust Host Key?", isPresented: Binding(
+                get: { viewModel.hostKeyPrompt != nil },
+                set: { _ in }
+            ), presenting: viewModel.hostKeyPrompt) { _ in
+                Button("Trust") { viewModel.respondToHostKeyPrompt(shouldTrust: true) }
+                Button("Cancel", role: .cancel) { viewModel.respondToHostKeyPrompt(shouldTrust: false) }
+            } message: { prompt in
+                Text("\(prompt.hostKey.hostname):\(String(prompt.hostKey.port))\n\(prompt.hostKey.fingerprint)")
             }
-            .alert(item: $viewModel.tmuxSetupPrompt) { prompt in
-                Alert(
-                    title: Text("Enable Managed Persistence?"),
-                    message: Text(
-                        "tmux is missing on this host.\n\nInstall command:\n\(prompt.installCommand)\n\nInstall now?"
-                    ),
-                    primaryButton: .default(Text("Install")) {
-                        viewModel.respondToTmuxSetupPrompt(approveInstall: true)
-                    },
-                    secondaryButton: .cancel(Text("Not Now")) {
-                        viewModel.respondToTmuxSetupPrompt(approveInstall: false)
-                    }
-                )
+            .alert("Enable Managed Persistence?", isPresented: Binding(
+                get: { viewModel.tmuxSetupPrompt != nil },
+                set: { _ in }
+            ), presenting: viewModel.tmuxSetupPrompt) { _ in
+                Button("Install") { viewModel.respondToTmuxSetupPrompt(approveInstall: true) }
+                Button("Not Now", role: .cancel) { viewModel.respondToTmuxSetupPrompt(approveInstall: false) }
+            } message: { prompt in
+                Text("tmux is missing on this host.\n\nInstall command:\n\(prompt.installCommand)\n\nInstall now?")
             }
             .alert(
                 "SSH Key Passphrase",
@@ -287,6 +281,8 @@ struct TerminalView: View {
             } message: {
                 Text("This will end the current terminal session.")
             }
+            // Without this the strip beside the terminal (the Duo's vertical bar) is plain black.
+            .background(palette.background.ignoresSafeArea())
             .toolbarBackground(colors.surface, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
     }
@@ -1051,7 +1047,7 @@ private struct TerminalErrorBanner: View {
             }
             HStack(spacing: 8) {
                 if failure.allowsRetry {
-                    Button("Retry", action: onRetry)
+                    Button(action: onRetry) { Text("Retry").foregroundStyle(.red) }
                         .buttonStyle(.borderedProminent)
                         .tint(.white.opacity(0.9))
                 }
