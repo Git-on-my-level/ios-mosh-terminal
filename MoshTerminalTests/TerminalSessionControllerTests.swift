@@ -2,6 +2,7 @@ import XCTest
 @testable import MoshTerminal
 import UIKit
 
+@MainActor
 final class TerminalSessionControllerTests: XCTestCase {
     private let enableSequence = Data([0x1B, 0x5B, 0x3F, 0x32, 0x30, 0x30, 0x34, 0x68]) // ESC[?2004h
     private let disableSequence = Data([0x1B, 0x5B, 0x3F, 0x32, 0x30, 0x30, 0x34, 0x6C]) // ESC[?2004l

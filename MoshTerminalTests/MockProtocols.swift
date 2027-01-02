@@ -1,4 +1,6 @@
 import Combine
+import Foundation
+import Network
 @testable import MoshTerminal
 
 final class MockAppLifecycleService: AppLifecycleProviding {
@@ -81,6 +83,24 @@ final class MockPrivateKeyStore: PrivateKeyManaging {
 
     func listKeys() throws -> [StoredPrivateKeyMetadata] {
         keys
+    }
+
+    func storePrivateKey(
+        data: Data,
+        label: String,
+        keyType: SSHKeyType,
+        requiresPassphrase: Bool
+    ) throws -> StoredPrivateKeyMetadata {
+        let metadata = StoredPrivateKeyMetadata(
+            id: UUID().uuidString,
+            label: label,
+            keyType: keyType,
+            requiresPassphrase: requiresPassphrase,
+            addedAt: Date()
+        )
+        keys.append(metadata)
+        keyData[metadata.id] = data
+        return metadata
     }
 
     func deleteKey(keyRefId: String) throws {

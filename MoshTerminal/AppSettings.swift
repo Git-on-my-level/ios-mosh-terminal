@@ -115,7 +115,7 @@ final class AppSettings: ObservableObject {
 #if DEBUG
             predictionDisplayPreference = preference
 #else
-            predictionDisplayPreference = preference == .off ? .off : .always
+            predictionDisplayPreference = Self.shippingPreference(for: preference)
 #endif
         } else {
             predictionDisplayPreference = .always
@@ -128,6 +128,11 @@ final class AppSettings: ObservableObject {
         debugPredictionEnabled = defaults.object(forKey: Keys.debugPredictionEnabled) as? Bool ?? false
         DebugLogger.shared.isEnabled = debugLoggingEnabled
 #endif
+    }
+
+    /// Release builds only offer predictions on or off.
+    static func shippingPreference(for stored: PredictionDisplayPreference) -> PredictionDisplayPreference {
+        stored == .off ? .off : .always
     }
 }
 

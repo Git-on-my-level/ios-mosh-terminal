@@ -1,6 +1,7 @@
 import XCTest
 @testable import MoshTerminal
 
+@MainActor
 final class ViewModelsTests: XCTestCase {
     func testHostsListViewModelLoadHostsSortsByDisplayNameThenHostnameThenUsername() async {
         let mockRepo = MockHostRepository()
@@ -16,7 +17,7 @@ final class ViewModelsTests: XCTestCase {
             HostProfile(
                 displayName: "alpha",
                 hostname: "host2.example.com",
-                username: "user1",
+                username: "user2",
                 sshPort: 22,
                 keyRefId: "key-2",
                 lastConnectedAt: nil
@@ -65,7 +66,7 @@ final class ViewModelsTests: XCTestCase {
 
         XCTAssertEqual(viewModel.hosts[3].displayName, "alpha")
         XCTAssertEqual(viewModel.hosts[3].hostname, "host2.example.com")
-        XCTAssertEqual(viewModel.hosts[3].username, "user1")
+        XCTAssertEqual(viewModel.hosts[3].username, "user2")
 
         XCTAssertEqual(viewModel.hosts[4].displayName, "Charlie")
         XCTAssertEqual(viewModel.hosts[4].hostname, "host1.example.com")
@@ -75,8 +76,8 @@ final class ViewModelsTests: XCTestCase {
     func testKeyManagementViewModelDeleteKeysBlocksWhenReferencedByHost() async {
         let mockKeyStore = MockPrivateKeyStore()
         mockKeyStore.keys = [
-            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false),
-            StoredPrivateKeyMetadata(id: "key-2", label: "Key 2", keyType: .rsa, requiresPassphrase: true)
+            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false, addedAt: Date()),
+            StoredPrivateKeyMetadata(id: "key-2", label: "Key 2", keyType: .rsa, requiresPassphrase: true, addedAt: Date())
         ]
 
         let mockHostRepo = MockHostRepository()
@@ -108,8 +109,8 @@ final class ViewModelsTests: XCTestCase {
     func testKeyManagementViewModelDeleteKeysBlocksWhenMultipleKeysReferencedByHost() async {
         let mockKeyStore = MockPrivateKeyStore()
         mockKeyStore.keys = [
-            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false),
-            StoredPrivateKeyMetadata(id: "key-2", label: "Key 2", keyType: .rsa, requiresPassphrase: true)
+            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false, addedAt: Date()),
+            StoredPrivateKeyMetadata(id: "key-2", label: "Key 2", keyType: .rsa, requiresPassphrase: true, addedAt: Date())
         ]
 
         let mockHostRepo = MockHostRepository()
@@ -147,8 +148,8 @@ final class ViewModelsTests: XCTestCase {
     func testKeyManagementViewModelDeleteKeysSucceedsWhenNotReferenced() async {
         let mockKeyStore = MockPrivateKeyStore()
         mockKeyStore.keys = [
-            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false),
-            StoredPrivateKeyMetadata(id: "key-2", label: "Key 2", keyType: .rsa, requiresPassphrase: true)
+            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false, addedAt: Date()),
+            StoredPrivateKeyMetadata(id: "key-2", label: "Key 2", keyType: .rsa, requiresPassphrase: true, addedAt: Date())
         ]
 
         let mockHostRepo = MockHostRepository()
@@ -179,7 +180,7 @@ final class ViewModelsTests: XCTestCase {
         let mockRepo = MockHostRepository()
         let mockKeyStore = MockPrivateKeyStore()
         mockKeyStore.keys = [
-            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false)
+            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false, addedAt: Date())
         ]
 
         let viewModel = HostEditorViewModel(
@@ -202,7 +203,7 @@ final class ViewModelsTests: XCTestCase {
         let mockRepo = MockHostRepository()
         let mockKeyStore = MockPrivateKeyStore()
         mockKeyStore.keys = [
-            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false)
+            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false, addedAt: Date())
         ]
 
         let viewModel = HostEditorViewModel(
@@ -225,7 +226,7 @@ final class ViewModelsTests: XCTestCase {
         let mockRepo = MockHostRepository()
         let mockKeyStore = MockPrivateKeyStore()
         mockKeyStore.keys = [
-            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false)
+            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false, addedAt: Date())
         ]
 
         let viewModel = HostEditorViewModel(
@@ -248,7 +249,7 @@ final class ViewModelsTests: XCTestCase {
         let mockRepo = MockHostRepository()
         let mockKeyStore = MockPrivateKeyStore()
         mockKeyStore.keys = [
-            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false)
+            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false, addedAt: Date())
         ]
 
         let viewModel = HostEditorViewModel(
@@ -271,7 +272,7 @@ final class ViewModelsTests: XCTestCase {
         let mockRepo = MockHostRepository()
         let mockKeyStore = MockPrivateKeyStore()
         mockKeyStore.keys = [
-            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false)
+            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false, addedAt: Date())
         ]
 
         let viewModel = HostEditorViewModel(
@@ -294,7 +295,7 @@ final class ViewModelsTests: XCTestCase {
         let mockRepo = MockHostRepository()
         let mockKeyStore = MockPrivateKeyStore()
         mockKeyStore.keys = [
-            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false)
+            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false, addedAt: Date())
         ]
 
         let viewModel = HostEditorViewModel(
@@ -317,7 +318,7 @@ final class ViewModelsTests: XCTestCase {
         let mockRepo = MockHostRepository()
         let mockKeyStore = MockPrivateKeyStore()
         mockKeyStore.keys = [
-            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false)
+            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false, addedAt: Date())
         ]
 
         let viewModel = HostEditorViewModel(
@@ -361,7 +362,7 @@ final class ViewModelsTests: XCTestCase {
         let mockRepo = MockHostRepository()
         let mockKeyStore = MockPrivateKeyStore()
         mockKeyStore.keys = [
-            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false)
+            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false, addedAt: Date())
         ]
 
         let viewModel = HostEditorViewModel(
@@ -413,7 +414,7 @@ final class ViewModelsTests: XCTestCase {
         let mockRepo = MockHostRepository()
         let mockKeyStore = MockPrivateKeyStore()
         mockKeyStore.keys = [
-            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false)
+            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false, addedAt: Date())
         ]
 
         let existingHost = HostProfile(
@@ -446,7 +447,7 @@ final class ViewModelsTests: XCTestCase {
         let mockRepo = MockHostRepository()
         let mockKeyStore = MockPrivateKeyStore()
         mockKeyStore.keys = [
-            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false)
+            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false, addedAt: Date())
         ]
 
         let existingHost = HostProfile(
@@ -480,7 +481,7 @@ final class ViewModelsTests: XCTestCase {
         let mockRepo = MockHostRepository()
         let mockKeyStore = MockPrivateKeyStore()
         mockKeyStore.keys = [
-            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false)
+            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false, addedAt: Date())
         ]
 
         let existingHost = HostProfile(
@@ -513,7 +514,7 @@ final class ViewModelsTests: XCTestCase {
         let mockRepo = MockHostRepository()
         let mockKeyStore = MockPrivateKeyStore()
         mockKeyStore.keys = [
-            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false)
+            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false, addedAt: Date())
         ]
 
         let viewModel = HostEditorViewModel(
@@ -536,7 +537,7 @@ final class ViewModelsTests: XCTestCase {
         let mockRepo = MockHostRepository()
         let mockKeyStore = MockPrivateKeyStore()
         mockKeyStore.keys = [
-            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false)
+            StoredPrivateKeyMetadata(id: "key-1", label: "Key 1", keyType: .ed25519, requiresPassphrase: false, addedAt: Date())
         ]
 
         let viewModel = HostEditorViewModel(

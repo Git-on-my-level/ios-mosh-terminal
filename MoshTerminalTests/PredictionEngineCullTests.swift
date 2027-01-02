@@ -179,8 +179,9 @@ final class PredictionEngineCullTests: XCTestCase {
         let engine = PredictionEngine()
         let grid = FakeDisplayGrid(cols: 5, rows: 3, cursorRow: 0, cursorCol: 0)
 
+        // As in upstream Mosh, the 30 ms trigger is compared with the send interval, which is half the round trip.
         engine.updateNetworkSnapshot(
-            PredictionNetworkSnapshot(lastSentStateNum: 0, lastAckedStateNum: 0, echoAck: 0, srttMillis: 40)
+            PredictionNetworkSnapshot(lastSentStateNum: 0, lastAckedStateNum: 0, echoAck: 0, srttMillis: 61)
         )
         engine.newUserBytes(Data("a".utf8), displayGrid: grid, nowMillis: 1000)
         engine.cull(confirmedGrid: grid, nowMillis: 1000, didReceiveOutput: false)
@@ -188,6 +189,19 @@ final class PredictionEngineCullTests: XCTestCase {
         let render = engine.currentRenderModel(confirmedGrid: grid, nowMillis: 1000)
         XCTAssertTrue(render.showPredictions)
         XCTAssertFalse(visibleCells(in: render).isEmpty)
+    }
+
+    func testSrttAtTriggerDoesNotShowPredictions() {
+        let engine = PredictionEngine()
+        let grid = FakeDisplayGrid(cols: 5, rows: 3, cursorRow: 0, cursorCol: 0)
+
+        engine.updateNetworkSnapshot(
+            PredictionNetworkSnapshot(lastSentStateNum: 0, lastAckedStateNum: 0, echoAck: 0, srttMillis: 60)
+        )
+        engine.newUserBytes(Data("a".utf8), displayGrid: grid, nowMillis: 1000)
+        engine.cull(confirmedGrid: grid, nowMillis: 1000, didReceiveOutput: false)
+
+        XCTAssertFalse(engine.currentRenderModel(confirmedGrid: grid, nowMillis: 1000).showPredictions)
     }
 
     func testDefaultSrttShowsPredictionsInAdaptiveMode() {

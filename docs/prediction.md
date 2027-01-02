@@ -66,7 +66,7 @@ Shipping UI exposes a single Predictions toggle:
 
 Internally, the engine still supports **Adaptive** and **Experimental** modes for testing/debugging:
 - **Adaptive**: Show predictions only when:
-  - `srttTrigger` is true (latency > 30ms)
+  - `srttTrigger` is true (round trip > 60ms)
   - `glitchTrigger` is active (predictions pending too long)
 - **Experimental**: Uses the same display gating as Always, but relaxes some reset/epoch-kill behavior for debugging.
 
@@ -74,8 +74,8 @@ Internally, the engine still supports **Adaptive** and **Experimental** modes fo
 
 The adaptive mode uses two triggers to determine when predictions help user experience:
 
-1. **SRTT Trigger**: Activated when smoothed RTT exceeds 30ms
-   - Deactivates when RTT falls below 20ms with no active predictions
+1. **SRTT Trigger**: Activated when the send interval exceeds 30ms. As in upstream Mosh, the send interval is half the smoothed RTT, so this means an RTT above 60ms
+   - Deactivates when the send interval is back at its 20ms minimum (an RTT of 40ms or less) with no active predictions
 
 2. **Glitch Trigger**: Activated when predictions remain pending for too long
    - `glitchThreshold`: 250ms (predictions older than this are likely "stuck")
