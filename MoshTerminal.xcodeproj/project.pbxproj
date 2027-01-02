@@ -74,6 +74,7 @@
 		E2E2E2E2E2E2E2E2E2E2E402 /* Frameworks/libssl.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = E2E2E2E2E2E2E2E2E2E2E310 /* Frameworks/libssl.xcframework */; };
 		E2E2E2E2E2E2E2E2E2E2E403 /* Frameworks/libcrypto.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = E2E2E2E2E2E2E2E2E2E2E320 /* Frameworks/libcrypto.xcframework */; };
 		E5E5E5E5E5E5E5E5E5E5E502 /* MoshTerminalUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5E5E5E5E5E5E5E5E5E5E501 /* MoshTerminalUITests.swift */; };
+		D0D0D0D0D0D0D0D0D0D0D002 /* DuoLayoutUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0D0D0D0D0D0D0D0D0D0D001 /* DuoLayoutUITests.swift */; };
 		E5E5E5E5E5E5E5E5E5E5E512 /* XCTest.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E5E5E5E5E5E5E5E5E5E5E511 /* XCTest.framework */; };
 		F2F2F2F2F2F2F2F2F2F2F2B1 /* AppLifecycleService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2F2F2F2F2F2F2F2F2F2F2A1 /* AppLifecycleService.swift */; };
 		F2F2F2F2F2F2F2F2F2F2F2B2 /* NetworkPathService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2F2F2F2F2F2F2F2F2F2F2A2 /* NetworkPathService.swift */; };
@@ -171,6 +172,7 @@
 		E2E2E2E2E2E2E2E2E2E2E310 /* Frameworks/libssl.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = Frameworks/libssl.xcframework; sourceTree = "<group>"; };
 		E2E2E2E2E2E2E2E2E2E2E320 /* Frameworks/libcrypto.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = Frameworks/libcrypto.xcframework; sourceTree = "<group>"; };
 		E5E5E5E5E5E5E5E5E5E5E501 /* MoshTerminalUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoshTerminalUITests.swift; sourceTree = "<group>"; };
+		D0D0D0D0D0D0D0D0D0D0D001 /* DuoLayoutUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DuoLayoutUITests.swift; sourceTree = "<group>"; };
 		E5E5E5E5E5E5E5E5E5E5E504 /* MoshTerminalUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = MoshTerminalUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		E5E5E5E5E5E5E5E5E5E5E511 /* XCTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = XCTest.framework; path = System/Library/Frameworks/XCTest.framework; sourceTree = SDKROOT; };
 		F2F2F2F2F2F2F2F2F2F2F2A1 /* AppLifecycleService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLifecycleService.swift; sourceTree = "<group>"; };
@@ -369,6 +371,7 @@
 			isa = PBXGroup;
 			children = (
 				E5E5E5E5E5E5E5E5E5E5E501 /* MoshTerminalUITests.swift */,
+				D0D0D0D0D0D0D0D0D0D0D001 /* DuoLayoutUITests.swift */,
 			);
 			path = MoshTerminalUITests;
 			sourceTree = "<group>";
@@ -629,6 +632,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				E5E5E5E5E5E5E5E5E5E5E502 /* MoshTerminalUITests.swift in Sources */,
+				D0D0D0D0D0D0D0D0D0D0D002 /* DuoLayoutUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
