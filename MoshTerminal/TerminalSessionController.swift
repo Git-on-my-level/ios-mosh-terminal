@@ -47,10 +47,10 @@ final class TerminalSessionController: NSObject, ObservableObject, @preconcurren
     private var lastSizeSentToEngine: TerminalSize?
 
     private weak var altBufferPanGesture: UIPanGestureRecognizer?
-    fileprivate var altBufferScrollOffset: CGFloat = 0
-    fileprivate var scrollCommandCount: Int = 0
+    var altBufferScrollOffset: CGFloat = 0
+    var scrollCommandCount: Int = 0
     private let maxScrollCommandsPerGesture: Int = 50
-    fileprivate var lastScrollDirectionChangeTime: Date = .distantPast
+    var lastScrollDirectionChangeTime: Date = .distantPast
     private let scrollDirectionChangeDebounceMs: Int = 50
     private var prefersRemotePaging: Bool = false
 

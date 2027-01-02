@@ -656,7 +656,7 @@ func installPredictionOverlay(
 }
 
 /// UIKit hosting view that wraps the SwiftUI TerminalAccessoryRow for use as inputAccessoryView
-private final class TerminalAccessoryHostingView: UIInputView {
+final class TerminalAccessoryHostingView: UIInputView {
     private let hostingController: UIHostingController<TerminalAccessoryRow>
 
     init(controller: TerminalSessionController) {
@@ -666,6 +666,9 @@ private final class TerminalAccessoryHostingView: UIInputView {
         super.init(frame: CGRect(x: 0, y: 0, width: 0, height: TerminalAccessoryLayout.accessoryHeight),
                    inputViewStyle: .keyboard)
 
+        // The constraints below already handle the sides. Otherwise, when the keyboard returns with the app, SwiftUI can
+        // keep the home indicator's 34 pt bottom inset from before the keyboard rose, which lifts the keys by 17 pt.
+        hostingController.safeAreaRegions = []
         hostingController.view.backgroundColor = .clear
         backgroundColor = .clear
 

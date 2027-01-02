@@ -16,12 +16,9 @@ final class AppSettingsPredictionPreferenceTests: XCTestCase {
         XCTAssertEqual(settings.predictionDisplayPreference, .always)
     }
 
-#if !DEBUG
     func testStoredAdaptiveClampsToAlwaysInShipping() {
-        let defaults = makeDefaults()
-        defaults.set(PredictionDisplayPreference.adaptive.rawValue, forKey: "settings.predictionDisplayPreference")
-        let settings = AppSettings(defaults: defaults)
-        XCTAssertEqual(settings.predictionDisplayPreference, .always)
+        XCTAssertEqual(AppSettings.shippingPreference(for: .adaptive), .always)
+        XCTAssertEqual(AppSettings.shippingPreference(for: .experimental), .always)
+        XCTAssertEqual(AppSettings.shippingPreference(for: .off), .off)
     }
-#endif
 }
