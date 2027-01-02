@@ -39,6 +39,7 @@
 		A7E6B7A2F6F14E3F9C1C2D3F /* MoshRuntimeKeepaliveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E6B7A2F6F14E3F9C1C2D3E /* MoshRuntimeKeepaliveTests.swift */; };
 		A9F2CF4273AA43B8A220FD35 /* MoshBootstrapperTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1732609AEA2E44D18A29D6C6 /* MoshBootstrapperTests.swift */; };
 		B1B1B1B1B1B1B1B1B1B1B1B3 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = B1B1B1B1B1B1B1B1B1B1B1B2 /* SwiftTerm */; };
+		B1B1B1B1B1B1B1B1B1B1B1B4 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = B1B1B1B1B1B1B1B1B1B1B1B2 /* SwiftTerm */; };
 		B656783C53F748E3B8A84134 /* ConnectionManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 111671E9D83E43D9A0C0C7D1 /* ConnectionManagerTests.swift */; };
 		BC945E7D48B544DFB0A5050 /* (null) in Sources */ = {isa = PBXBuildFile; };
 		BCF918674E6143BCB7E14C5C /* ReconnectBackoffPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11EB1BDED3FF4596BF25B4BA /* ReconnectBackoffPolicyTests.swift */; };
@@ -216,6 +217,7 @@
 				E2E2E2E2E2E2E2E2E2E2E401 /* Frameworks/libssh2.xcframework in Frameworks */,
 				E2E2E2E2E2E2E2E2E2E2E402 /* Frameworks/libssl.xcframework in Frameworks */,
 				E2E2E2E2E2E2E2E2E2E2E403 /* Frameworks/libcrypto.xcframework in Frameworks */,
+				B1B1B1B1B1B1B1B1B1B1B1B4 /* SwiftTerm in Frameworks */,
 				D2D2D2D2D2D2D2D2D2D2D2D3 /* MoshClientCore in Frameworks */,
 				D2D2D2D2D2D2D2D2D2D2D2D4 /* Prediction in Frameworks */,
 			);
@@ -438,6 +440,7 @@
 			);
 			name = MoshTerminalTests;
 			packageProductDependencies = (
+				B1B1B1B1B1B1B1B1B1B1B1B2 /* SwiftTerm */,
 				D3D3D3D3D3D3D3D3D3D3D3D1 /* MoshClientCore */,
 				D3D3D3D3D3D3D3D3D3D3D3D2 /* Prediction */,
 			);
